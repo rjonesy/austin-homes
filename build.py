@@ -77,7 +77,7 @@ def generate_icons(out):
 
 def write_manifest_and_sw(out):
     manifest = {
-        "name": "Westlake & Rollingwood Homes",
+        "name": "Austin Homes",
         "short_name": "Austin Homes",
         "start_url": "/austin-homes/",
         "scope": "/austin-homes/",
@@ -214,6 +214,60 @@ def strip_private_tokens(value):
             value = urlunsplit((parts.scheme, parts.netloc, parts.path, "&".join(query), parts.fragment))
         value = re.sub(r"(?:[?&])?token(?:=|%3d)[^&#\s\"']*", "", value, flags=re.I)
     return value
+
+
+FIRST_SEEN_PATH = "/workspace/first_seen.json"
+BASELINE_SNAPSHOT = "/workspace/listings_snapshot.2026-12-28.bak.json"
+DEFAULT_PHOTO_REPO = "/workspace/austin-homes-photos-1=https://rjonesy.github.io/austin-homes-photos-1/"
+
+
+def home_key(h):
+    """Match the frontend homeKey() used for hidden homes."""
+    import re
+    text = str(h.get("address") or "") + "|" + str(h.get("zip") or "")
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def track_first_seen(homes, out):
+    """Persist when each home first appeared; the original 50 homes are the baseline."""
+    initial = not os.path.exists(FIRST_SEEN_PATH)
+    changed = initial
+    if not initial:
+        with open(FIRST_SEEN_PATH) as f:
+            seen = json.load(f)
+    else:
+        seen = {}
+        if os.path.exists(BASELINE_SNAPSHOT):
+            with open(BASELINE_SNAPSHOT) as f:
+                base = json.load(f)
+            for h in base["homes"]:
+                seen[home_key(h)] = {"firstSeen": base.get("asOf") or "2026-12-28", "baseline": True}
+        # Recover tracking from the previous site build if the workspace file is missing.
+        previous_path = os.path.join(out, "data.json")
+        if os.path.exists(previous_path):
+            with open(previous_path) as f:
+                previous = json.load(f)
+            for h in previous.get("homes", []):
+                k = home_key(h)
+                if h.get("firstSeen") and k not in seen:
+                    seen[k] = {"firstSeen": h["firstSeen"], "baseline": not h.get("isNew", False)}
+        if not seen:
+            raise RuntimeError("Cannot initialize first-seen tracking without baseline listings")
+
+    for h in homes:
+        k = home_key(h)
+        if k not in seen:
+            seen[k] = {"firstSeen": date.today().isoformat(), "baseline": False}
+            changed = True
+        h["firstSeen"] = seen[k]["firstSeen"]
+        h["isNew"] = not seen[k].get("baseline", False)
+
+    if changed:
+        tmp = FIRST_SEEN_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(seen, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, FIRST_SEEN_PATH)
 
 
 def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_repo_mb, quality, values_path="/workspace/home_values.json"):
@@ -421,6 +475,7 @@ def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_re
     write_manifest_and_sw(out)
 
     as_of = snap.get("asOf") or date.today().isoformat()
+    track_first_seen(homes, out)
     data = {
         "asOf": as_of,
         "updated": pretty_date(as_of),
@@ -463,7 +518,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Austin Homes">
-<title>Westlake &amp; Rollingwood homes</title>
+<title>Austin homes</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -853,6 +908,62 @@ TEMPLATE = r"""<!DOCTYPE html>
   .comp-bit { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
   .comp-bit svg { width:14px; height:14px; color:#555; }
   .comp-sale { color:var(--ink); font-weight:600; }
+
+  /* Icon-first controls */
+  .sort, .sort { width:36px; padding:0; justify-content:center; }
+  .sort svg, .sort svg { position:absolute; inset:0; margin:auto; width:18px; height:18px; }
+  .info-btn { width:34px; height:34px; padding:0; justify-content:center; }
+  .info-btn svg { width:17px; height:17px; }
+  .count { display:flex; align-items:center; gap:6px; }
+  .count svg { width:20px; height:20px; }
+  .results-left { align-items:center; }
+  .ui-icon { display:inline-flex; align-items:center; justify-content:center; vertical-align:middle; flex:none; }
+  .section-icon { width:32px; height:32px; border-radius:10px; background:#f3f3f2; color:#333; }
+  .section-icon svg { width:19px; height:19px; }
+  .info-panel h2 svg { width:23px; height:23px; }
+  .detail h3 { justify-content:flex-start; }
+  .detail h3 > .dmap-toggle { margin-left:auto; }
+  .detail-rating-info { margin-left:auto; }
+  .map-schools-btn { width:36px; height:36px; padding:0; justify-content:center; border-radius:50%; }
+  .map-schools-btn svg { width:18px; height:18px; }
+  .restore-btn { width:34px; height:34px; padding:0; justify-content:center; border-radius:50%; }
+  .restore-btn svg { width:17px; height:17px; }
+  .detail-hide-btn { width:38px; padding:0; justify-content:center; border-radius:50%; }
+  .detail-hide-btn svg { width:18px; height:18px; }
+  .toast button { width:34px; height:34px; padding:0; display:grid; place-items:center; }
+  .toast button svg { width:17px; height:17px; }
+  #toastText { display:flex; align-items:center; gap:8px; }
+  .dmap-cover span { display:grid; place-items:center; width:38px; height:38px; padding:0; border-radius:50%; }
+  .dmap-cover span svg { width:18px; height:18px; }
+  .dmap-toggle { position:relative; justify-content:center; width:36px; height:34px; border:1px solid var(--border); border-radius:999px; background:#fff; }
+  .dmap-toggle input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
+  .dmap-toggle:has(input:checked) { background:#222; border-color:#222; color:#fff; }
+  .dmap-toggle:focus-within { outline:2px solid var(--ink); outline-offset:2px; }
+  .dmap-toggle svg { width:17px; height:17px; }
+  .icon-reset { width:40px; padding:0; display:inline-grid; place-items:center; }
+  .icon-reset svg { width:18px; height:18px; }
+  .sqft-base { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+  .stat-sqft { flex-wrap:wrap; }
+  .ppsf { font-weight:400; color:var(--muted); white-space:nowrap; }
+  .stat .ppsf { font-size:.9em; }
+  .value-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:12px; }
+  .value-conf { display:inline-flex; align-items:center; margin:0; padding:5px 8px; }
+  .value-conf svg { width:18px; height:18px; }
+  .detail-diff { display:flex; align-items:center; gap:6px; }
+  .detail-diff svg { width:20px; height:20px; color:#555; }
+  .unk-badge { display:inline-flex; align-items:center; padding:1px 4px; vertical-align:middle; }
+  .unk-badge svg { width:13px; height:13px; }
+  .combined-note { display:flex; align-items:center; gap:6px; font-size:13px; font-weight:600; margin-bottom:10px; }
+  .badge-new { background:#1d4ed8; color:#fff; letter-spacing:.04em; }
+  .preview-photo-wrap { position:relative; display:block; flex:none; width:104px; height:104px; }
+  .preview-photo-wrap .badge-new { position:absolute; top:5px; left:5px; height:20px; padding:0 6px; font-size:10px; }
+  .preview-text .metric-sqft { white-space:normal; flex-wrap:wrap; }
+  @media (max-width:820px) {
+    .sort, .sort { width:32px; padding:0; }
+    .detail-hide-btn { width:38px; height:38px; }
+    body .view-toggle { width:48px; height:48px; padding:0; justify-content:center; border-radius:50%; }
+    .view-toggle svg { width:21px; height:21px; }
+  }
 </style>
 </head>
 <body>
@@ -861,8 +972,8 @@ TEMPLATE = r"""<!DOCTYPE html>
     <div class="brand">
       <div class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-8 9 8"/><path d="M5 10v11h14V10M10 21v-7h4v7"/></svg></div>
       <div>
-        <h1>Westlake &amp; Rollingwood homes</h1>
-        <p class="sub">Austin Luxury Network &amp; Unlock MLS, updated __UPDATED__.</p>
+        <h1>Austin homes</h1>
+        <p class="sub">__UPDATED__</p>
       </div>
     </div>
     <div class="search" role="search">
@@ -874,12 +985,11 @@ TEMPLATE = r"""<!DOCTYPE html>
   <div class="filters" aria-label="Filters">
     <div class="filter-group" id="source" role="group" aria-label="Source">
       <button class="chip active" data-v="all" aria-pressed="true" type="button">All</button>
-      <button class="chip" data-v="aln" aria-pressed="false" type="button">Luxury Network</button>
-      <button class="chip" data-v="mls" aria-pressed="false" type="button">Unlock MLS</button>
+      <button class="chip" data-v="aln" aria-pressed="false" type="button" aria-label="Austin Luxury Network" title="Austin Luxury Network">ALN</button>
+      <button class="chip" data-v="mls" aria-pressed="false" type="button" aria-label="Unlock MLS" title="Unlock MLS">MLS</button>
     </div>
     <label class="sort" title="Sort homes">
-      <span id="sortLabel">My rating</span>
-      <select id="sort" aria-label="Sort">
+      <select id="sort" aria-label="Sort homes" title="Sort homes">
         <option value="rating" selected>My rating</option>
         <option value="price-asc">Price, low to high</option>
         <option value="price-desc">Price, high to low</option>
@@ -888,7 +998,7 @@ TEMPLATE = r"""<!DOCTYPE html>
         <option value="dom">Newest on market</option>
         <option value="under">Most under valued first</option>
       </select>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16m-3-3 3 3 3-3M17 20V4m-3 3 3-3 3 3"/></svg>
     </label>
     <button class="chip" id="hiddenToggle" type="button" hidden aria-pressed="false"></button>
   </div>
@@ -898,31 +1008,28 @@ TEMPLATE = r"""<!DOCTYPE html>
     <div class="results-head">
       <div class="results-left">
         <h2 class="count" id="count" aria-live="polite"></h2>
-        <span class="sort-note" id="sortNote"></span>
       </div>
       <div class="results-actions">
-        <button class="info-btn" id="restoreAllBtn" type="button" hidden>Restore all</button>
-        <button class="info-btn" id="valueInfoBtn" type="button" aria-label="How value estimates work">Value info</button>
-        <button class="info-btn" id="ratingInfoBtn" type="button" aria-label="How rating works">
+        <button class="info-btn" id="restoreAllBtn" type="button" aria-label="Restore all" title="Restore all" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg></button>
+        <button class="info-btn" id="valueInfoBtn" type="button" aria-label="How value estimates work" title="How value estimates work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 3 3 5-7"/><circle cx="20" cy="6" r=".5"/></svg></button>
+        <button class="info-btn" id="ratingInfoBtn" type="button" aria-label="How rating works" title="How rating works">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-          Rating info
         </button>
       </div>
     </div>
     <div class="grid" id="grid"></div>
-    <p class="map-attrib">Card maps &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors. Value badges compare asking price with a comps-based estimate, not an appraisal.</p>
-    <div class="empty" id="empty" hidden><h2>No homes found</h2><p id="emptyMsg">Try another address or show homes from both sources.</p><button class="secondary" id="reset" type="button">Clear filters</button></div>
+    <p class="map-attrib">&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors.</p>
+    <div class="empty" id="empty" hidden><h2>No homes found</h2><p id="emptyMsg">Try another address or show homes from both sources.</p><button class="secondary icon-reset" id="reset" type="button" aria-label="Clear filters" title="Clear filters"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18l-7 8v6l-4 2v-8z"/><path d="m17 16 4 4m0-4-4 4"/></svg></button></div>
   </section>
   <aside class="map-panel" id="mapPanel" aria-label="Map of homes and schools">
     <div id="map"></div>
     <button class="fit-map" id="fitMap" type="button" title="Show all pins" aria-label="Show all pins"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><circle cx="12" cy="12" r="3"/></svg></button>
     <div class="map-schools-ctrl" id="mapSchoolsCtrl">
-      <button class="map-schools-btn on" id="mapSchoolsBtn" type="button" aria-expanded="false">
+      <button class="map-schools-btn on" id="mapSchoolsBtn" type="button" aria-expanded="false" aria-label="Schools" title="Schools">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 9 10-5 10 5-10 5z"/><path d="M6 11v6c3 3 9 3 12 0v-6M22 9v7"/></svg>
-        Schools
       </button>
       <div class="map-schools-pop" id="mapSchoolsPop" hidden>
-        <label><input type="checkbox" id="schoolsOn" checked> Show all schools</label>
+        <label title="Show all schools"><input type="checkbox" id="schoolsOn" aria-label="Show all schools" title="Show all schools" checked><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 9 10-5 10 5-10 5z"/><path d="M6 11v6c3 3 9 3 12 0v-6M22 9v7"/></svg></label>
         <label class="alpha"><input type="checkbox" class="sg" data-g="Alpha School" checked><span class="dot"></span>Alpha School</label>
         <label class="andrew"><input type="checkbox" class="sg" data-g="St. Andrew's" checked><span class="dot"></span>St. Andrew’s</label>
         <label class="michael"><input type="checkbox" class="sg" data-g="St. Michael's" checked><span class="dot"></span>St. Michael’s</label>
@@ -934,7 +1041,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <button class="view-toggle" id="viewToggle" type="button" aria-pressed="false"></button>
 <div class="toast" id="toast" hidden role="status" aria-live="polite">
   <span id="toastText"></span>
-  <button id="toastUndo" type="button">Undo</button>
+  <button id="toastUndo" type="button" aria-label="Undo" title="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg></button>
 </div>
 <div class="overlay" id="overlay" hidden>
   <div class="detail" id="detail" role="dialog" aria-modal="true" aria-labelledby="detailTitle" tabindex="-1"></div>
@@ -942,7 +1049,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <div class="overlay" id="infoOverlay" hidden>
   <div class="info-panel" id="infoPanel" role="dialog" aria-modal="true" aria-labelledby="infoTitle" tabindex="-1">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:6px">
-      <h2 id="infoTitle" style="margin:0">How My Rating works</h2>
+      <h2 id="infoTitle" style="margin:0" role="img" aria-label="How My Rating works" title="How My Rating works"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></h2>
       <button class="preview-close" style="position:static" id="closeInfo" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <p>Each home is scored out of 100 across 9 weighted criteria using listing facts, TCAD records, and a visual review of the photos. Unknown facts receive a modest partial score rather than zero.</p>
@@ -952,7 +1059,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <div class="overlay" id="valueOverlay" hidden>
   <div class="info-panel" role="dialog" aria-modal="true" aria-labelledby="valueTitle" tabindex="-1">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:6px">
-      <h2 id="valueTitle" style="margin:0">How the value estimate works</h2>
+      <h2 id="valueTitle" style="margin:0" role="img" aria-label="How the value estimate works" title="How the value estimate works"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 3 3 5-7"/><circle cx="20" cy="6" r=".5"/></svg></h2>
       <button class="preview-close" style="position:static" id="closeValue" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div id="valueInfoText"></div>
@@ -963,6 +1070,13 @@ TEMPLATE = r"""<!DOCTYPE html>
 const DATA = __DATA__;
 const $ = id => document.getElementById(id);
 const HIDDEN_STORAGE_KEY = 'austin_homes_hidden_v1';
+const VIEWED_STORAGE_KEY = 'austin_homes_viewed_v1';
+function loadViewed() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(VIEWED_STORAGE_KEY) || '[]');
+    return new Set(Array.isArray(saved) ? saved : []);
+  } catch (e) { return new Set(); }
+}
 
 // Consistent 1.8px inline SVG icons
 const ICONS = {
@@ -975,7 +1089,7 @@ const ICONS = {
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   bed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 18V8m0 5h20v5M2 13V9a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v4m0-2h7a4 4 0 0 1 4 4v2"/></svg>',
   bath: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16v3a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-3Zm2 0V6a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v1M7 20l-1 2m11-2 1 2"/></svg>',
-  sqft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 10h8v11M11 10V3m4 11h6"/></svg>',
+  sqft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 3.5a1.5 1.5 0 0 1 2.1 0l2.9 2.9a1.5 1.5 0 0 1 0 2.1L9.3 20.7a1.5 1.5 0 0 1-2.1 0l-4-4a1.5 1.5 0 0 1 0-2.1Z"/><path d="m7 11.5 2.5 2.5m1-6 2.5 2.5m1-6 2.5 2.5"/></svg>',
   acres: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-7m0 0-5-2 5-10 5 10-5 2Zm-7 7h14"/></svg>',
   dom: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   garage: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 12 4l9 6v10H3V10Zm4 10v-6h10v6M7 17h10"/></svg>',
@@ -990,6 +1104,14 @@ const ICONS = {
   prev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
   next: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>',
   restore: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg>',
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 11 9-8 9 8"/><path d="M5 10v11h14V10M10 21v-7h4v7"/></svg>',
+  about: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H5v18h14V8z"/><path d="M14 3v5h5M8 12h8M8 16h6"/></svg>',
+  hide: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18M10.6 6.1A10 10 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-3 3.5M6.2 6.2C3.8 7.8 2 12 2 12s4 6 10 6a10 10 0 0 0 5.8-2.2"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
+  info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg>',
+  move: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>',
+  layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8z"/><path d="m2 12 10 5 10-5M2 16l10 5 10-5"/></svg>',
+  unknown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/></svg>',
+  sold: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>',
   ext: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
 };
 
@@ -1009,7 +1131,7 @@ const state = {
   selected: null, school: null, hovered: null,
   mapOpen: false, detailOpen: false, detailId: null, detailSchoolsOn: true,
   schoolsOn: true, groups: { 'Alpha School': true, "St. Andrew's": true, "St. Michael's": true },
-  hidden: loadHidden(), showHidden: false,
+  hidden: loadHidden(), viewed: loadViewed(), showHidden: false,
   photoIdx: {}, // homeId -> current gallery index
   suppressClickUntil: 0,
 };
@@ -1064,13 +1186,48 @@ function haversineMi(lat1, lon1, lat2, lon2) {
 }
 
 function isHidden(h) { return state.hidden.has(homeKey(h)); }
+function labels(label) { return ' aria-label="' + esc(label) + '" title="' + esc(label) + '"'; }
+function namedIcon(icon, label, cls) {
+  return '<span class="ui-icon' + (cls ? ' ' + cls : '') + '" role="img"' + labels(label) + '>' + ICONS[icon] + '</span>';
+}
+function sectionHead(icon, label, right) {
+  return '<h3>' + namedIcon(icon, label, 'section-icon') + (right || '') + '</h3>';
+}
+function isNew(h) { return !!(h.isNew && !state.viewed.has(homeKey(h))); }
+function newBadgeHtml(h) {
+  return isNew(h) ? '<span class="badge-new" data-new-id="' + esc(h.id) + '" title="Newly added listing">NEW</span>' : '';
+}
+function saveViewed() {
+  try { localStorage.setItem(VIEWED_STORAGE_KEY, JSON.stringify([...state.viewed])); } catch (e) {}
+}
+function removeNewBadges(h) {
+  document.querySelectorAll('.badge-new[data-new-id]').forEach(el => {
+    if (el.dataset.newId === String(h.id)) el.remove();
+  });
+}
+function markViewed(h) {
+  loadViewed().forEach(k => state.viewed.add(k));
+  state.viewed.add(homeKey(h));
+  saveViewed();
+  removeNewBadges(h);
+}
+function ppsfHtml(h) {
+  if (!h.ppsf) return '';
+  const label = (h.ppsfEstimated ? 'Estimated price per square foot: ' : 'Price per square foot: ') + '$' + Number(h.ppsf).toLocaleString();
+  return '<span class="ppsf" role="img"' + labels(label) + '>(' + (h.ppsfEstimated ? '~' : '') + '$' + Number(h.ppsf).toLocaleString() + ')</span>';
+}
+window.addEventListener('storage', e => {
+  if (e.key !== VIEWED_STORAGE_KEY) return;
+  state.viewed = loadViewed();
+  DATA.homes.forEach(h => { if (!isNew(h)) removeNewBadges(h); });
+});
 function hiddenCount() { return DATA.homes.filter(isHidden).length; }
 
 function metricsHtml(h, compact) {
   const items = [];
   if (h.beds != null) items.push('<span class="metric" title="' + h.beds + ' bedrooms" aria-label="' + h.beds + ' bedrooms">' + ICONS.bed + esc(h.beds) + '</span>');
   if (h.baths != null) items.push('<span class="metric" title="' + h.baths + ' bathrooms" aria-label="' + h.baths + ' bathrooms">' + ICONS.bath + esc(h.baths) + '</span>');
-  if (h.sqft) items.push('<span class="metric" title="' + Number(h.sqft).toLocaleString() + ' sqft" aria-label="' + Number(h.sqft).toLocaleString() + ' square feet">' + ICONS.sqft + esc(Number(h.sqft).toLocaleString()) + (compact ? '' : ' sqft') + '</span>');
+  if (h.sqft) items.push('<span class="metric metric-sqft"><span class="sqft-base" title="' + Number(h.sqft).toLocaleString() + ' square feet" aria-label="' + Number(h.sqft).toLocaleString() + ' square feet">' + ICONS.sqft + esc(Number(h.sqft).toLocaleString()) + '</span>' + ppsfHtml(h) + '</span>');
   if (h.acres) items.push('<span class="metric" title="' + esc(h.acres) + ' acres" aria-label="' + esc(h.acres) + ' acres">' + ICONS.acres + esc(h.acres) + ' ac</span>');
   if (!compact && h.garage != null) items.push('<span class="metric" title="' + h.garage + '-car garage" aria-label="' + h.garage + ' car garage">' + ICONS.garage + esc(h.garage) + '</span>');
   return '<div class="metrics">' + items.join('') + '</div>';
@@ -1089,26 +1246,27 @@ function pctText(p) {
   const n = a >= 10 ? Math.round(a) : Math.round(a * 10) / 10;
   return (p > 0 ? '+' : '\u2212') + n + '%';
 }
+function signedPct(p) {
+  return Math.abs(p) < 0.05 ? '0%' : pctText(p);
+}
+function valueDifferenceLabel(v) {
+  const kind = v.pct >= 1 ? 'over' : v.pct <= -1 ? 'under' : 'even';
+  if (kind === 'even') return 'Asking price is about equal to the estimated value of ' + money(v.estimated);
+  return 'Asking price is ' + Math.abs(v.pct) + '% ' + (kind === 'over' ? 'over' : 'under') + ' the estimated value of ' + money(v.estimated);
+}
 function valueBadge(h) {
   const v = h.value;
   if (!v || v.pct == null || isGuess(h)) return '';
   const kind = v.pct >= 1 ? 'over' : v.pct <= -1 ? 'under' : 'even';
-  const word = kind === 'over' ? 'over' : kind === 'under' ? 'under' : 'at est.';
-  const label = kind === 'even' ? 'Asking price is about equal to the estimated value of ' + money(v.estimated)
-    : 'Asking price is ' + Math.abs(v.pct) + '% ' + (kind === 'over' ? 'above' : 'below') + ' the estimated value of ' + money(v.estimated);
-  const txt = kind === 'even' ? 'At est.' : pctText(v.pct) + ' ' + word;
-  return '<span class="val-badge ' + kind + '" title="' + esc(label) + '" aria-label="' + esc(label) + '">' + txt + '</span>';
+  return '<span class="val-badge ' + kind + '" role="img"' + labels(valueDifferenceLabel(v)) + '>' + signedPct(v.pct) + '</span>';
 }
 
 function priceRowHtml(h) {
-  const ppsf = h.ppsf ? '<span class="ppsf">$' + Number(h.ppsf).toLocaleString() + '/sqft' + (h.ppsfEstimated ? ' est.' : '') + '</span>' : '';
-  const dom = h.dom != null ? '<span class="dom-inline" title="' + h.dom + ' days on market" aria-label="' + h.dom + ' days on market">' + ICONS.dom + esc(h.dom) + 'd</span>' : '';
+  const dom = h.dom != null ? '<span class="dom-inline" role="img" title="' + h.dom + ' days on market" aria-label="' + h.dom + ' days on market">' + ICONS.dom + esc(h.dom) + '</span>' : '';
   const price = isGuess(h)
-    ? '<span class="price est-price" title="Estimated value; asking price is upon request">~' + esc(moneyM(h.value.estimated)) + '<span class="est-tag">est.</span></span>'
+    ? '<span class="price est-price" role="group"' + labels('Estimated value; asking price is upon request') + '>~' + esc(moneyM(h.value.estimated)) + '</span>'
     : '<span class="price">' + esc(h.priceLabel || money(h.price)) + '</span>';
-  const badge = valueBadge(h);
-  const upon = isGuess(h) ? '<div class="upon-note">Asking price upon request</div>' : '';
-  return '<div class="price-row">' + price + ppsf + badge + dom + '</div>' + upon;
+  return '<div class="price-row">' + price + valueBadge(h) + dom + '</div>';
 }
 
 function visible() {
@@ -1159,9 +1317,9 @@ function cardHtml(h, i) {
   const ratingBadge = h.rating != null
     ? '<span class="rating-pill" title="My rating ' + h.rating + ' out of 100" aria-label="Rating ' + h.rating + ' out of 100">' + ICONS.star + h.rating + '</span>'
     : '';
-  const newBadge = h.recent ? '<span class="badge-new">New</span>' : '';
+  const newBadge = newBadgeHtml(h);
   const actionBtn = state.showHidden
-    ? '<button class="restore-btn" type="button" data-action="restore" data-id="' + esc(h.id) + '" aria-label="Restore ' + esc(h.address) + '" title="Restore home">' + ICONS.restore + 'Restore</button>'
+    ? '<button class="restore-btn" type="button" data-action="restore" data-id="' + esc(h.id) + '" aria-label="Restore ' + esc(h.address) + '" title="Restore home">' + ICONS.restore + '</button>'
     : '<button class="hide-btn" type="button" data-action="hide" data-id="' + esc(h.id) + '" aria-label="Hide ' + esc(h.address) + '" title="Hide home">' + ICONS.close + '</button>';
   const navBtns = photos.length > 1
     ? '<button class="photo-nav prev" type="button" data-action="prev" data-id="' + esc(h.id) + '" aria-label="Previous photo">' + ICONS.prev + '</button>'
@@ -1171,7 +1329,7 @@ function cardHtml(h, i) {
   const srcTags = '<div class="source-badges">' + h.sources.map(s => '<span class="src-tag">' + (s === 'Austin Luxury Network' ? 'ALN' : 'MLS') + '</span>').join('') + '</div>';
   return '<article class="card' + (state.selected === h.id ? ' sel' : '') + '" data-id="' + esc(h.id) + '" tabindex="0">' +
     '<div class="photo" data-photo-id="' + esc(h.id) + '">' +
-      (src ? '<img src="' + esc(src) + '" alt="' + esc(h.address) + '" draggable="false" loading="' + (i < 4 ? 'eager' : 'lazy') + '" decoding="async">' : '<div class="photo-empty">No photo</div>') +
+      (src ? '<img src="' + esc(src) + '" alt="' + esc(h.address) + '" draggable="false" loading="' + (i < 4 ? 'eager' : 'lazy') + '" decoding="async">' : ('<div class="photo-empty">' + namedIcon('home', 'No photo') + '</div>')) +
       '<div class="badges-tl">' + ratingBadge + newBadge + '</div>' +
       actionBtn + navBtns + srcTags +
     '</div>' +
@@ -1318,15 +1476,21 @@ function showToast(msg, undoHome) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { $('toast').hidden = true; lastHiddenHome = null; }, 5000);
 }
+let undoRestoreNew = false;
 function hideHome(id) {
   const h = DATA.homes.find(x => x.id === id);
   if (!h) return;
+  undoRestoreNew = !state.viewed.has(homeKey(h));
+  markViewed(h);
   state.hidden.add(homeKey(h));
   saveHidden(state.hidden);
   if (state.selected === id) clearPreview();
   if (state.detailOpen && state.detailId === id) requestCloseDetail();
   render(false);
-  showToast('Hidden ' + h.address, h);
+  showToast(h.address, h);
+  $('toastText').insertAdjacentHTML('afterbegin', ICONS.hide);
+  $('toastText').setAttribute('aria-label', 'Hidden ' + h.address);
+  $('toastText').title = 'Hidden ' + h.address;
 }
 function restoreHome(id) {
   const h = DATA.homes.find(x => x.id === id);
@@ -1336,13 +1500,21 @@ function restoreHome(id) {
   if (state.showHidden && hiddenCount() === 0) state.showHidden = false;
   if (state.detailOpen && state.detailId === id) openDetail(id);
   render(false);
-  showToast('Restored ' + h.address, null);
+  showToast(h.address, null);
+  $('toastText').insertAdjacentHTML('afterbegin', ICONS.restore);
+  $('toastText').setAttribute('aria-label', 'Restored ' + h.address);
+  $('toastText').title = 'Restored ' + h.address;
 }
 $('toastUndo').addEventListener('click', () => {
   if (lastHiddenHome) {
     const h = lastHiddenHome;
     $('toast').hidden = true;
     lastHiddenHome = null;
+    if (undoRestoreNew) {
+      state.viewed.delete(homeKey(h));
+      saveViewed();
+    }
+    undoRestoreNew = false;
     restoreHome(h.id);
   }
 });
@@ -1387,7 +1559,7 @@ function drawHomes(rows) {
   rows.forEach(h => {
     if (!hasCoords(h)) return;
     const m = L.marker([h.lat, h.lng], {
-      icon: markerIcon('<span class="pin' + (isGuess(h) ? ' est' : '') + '">' + esc(pinText(h)) + (isGuess(h) ? ' est.' : '') + '</span>', 'home-marker'),
+      icon: markerIcon('<span class="pin' + (isGuess(h) ? ' est' : '') + '">' + esc(pinText(h)) + '' + '</span>', 'home-marker'),
       title: h.address + ', ' + (isGuess(h) ? pinText(h) + ' est. (upon request)' : (h.priceLabel || moneyShort(h.price))),
       keyboard: true
     }).addTo(homeLayer);
@@ -1433,7 +1605,7 @@ function showHomePreview(id) {
   state.selected = id; state.school = null;
   $('preview').innerHTML =
     '<button class="preview-card" type="button" id="previewCard">' +
-    (h.photo ? '<img class="preview-photo" src="' + esc(h.photo) + '" alt="' + esc(h.address) + '">' : '<span class="preview-photo"></span>') +
+    '<span class="preview-photo-wrap">' + (h.photo ? '<img class="preview-photo" src="' + esc(h.photo) + '" alt="' + esc(h.address) + '">' : '<span class="preview-photo"></span>') + newBadgeHtml(h) + '</span>' +
     '<span class="preview-text"><span class="addr">' + esc(h.address) + '</span>' + metricsHtml(h, true) + priceRowHtml(h) + '</span></button>' +
     closePreviewButton();
   $('preview').hidden = false;
@@ -1465,7 +1637,7 @@ function initDetailMap(h) {
   }).setView([h.lat, h.lng], 13);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap', maxZoom: 19 }).addTo(detailMap);
   L.marker([h.lat, h.lng], {
-    icon: markerIcon('<span class="pin active' + (isGuess(h) ? ' est' : '') + '">' + esc(pinText(h)) + (isGuess(h) ? ' est.' : '') + '</span>', 'home-marker'),
+    icon: markerIcon('<span class="pin active' + (isGuess(h) ? ' est' : '') + '">' + esc(pinText(h)) + '' + '</span>', 'home-marker'),
     zIndexOffset: 2000
   }).addTo(detailMap);
   const dSchoolLayer = L.layerGroup().addTo(detailMap);
@@ -1518,35 +1690,39 @@ function valueSectionHtml(h) {
   const guess = isGuess(h);
   let diffHtml;
   if (guess) {
-    diffHtml = '<div>' + iconValue('value-v', 'asking', 'Asking price', 'Upon request') + '</div>';
+    diffHtml = '<div>' + iconValue('value-v', 'asking', 'Asking price: upon request', '?') + '</div>';
   } else if (v.pct != null) {
     const kind = v.pct >= 1 ? 'over' : v.pct <= -1 ? 'under' : '';
     const sign = v.diff > 0 ? '+' : v.diff < 0 ? '\u2212' : '';
-    const word = kind === 'over' ? ' over' : kind === 'under' ? ' under' : '';
-    diffHtml = '<div>' + iconValue('value-v ' + kind, 'comparison', 'Asking vs. estimate', sign + money(Math.abs(v.diff)) + ' (' + (kind ? pctText(v.pct) : '0%') + word + ')') + '</div>';
+    const label = valueDifferenceLabel(v) + ' (' + sign + money(Math.abs(v.diff)) + ')';
+    diffHtml = '<div class="value-v detail-diff ' + kind + '" role="img"' + labels(label) + '>' + ICONS.comparison + '<span>' + signedPct(v.pct) + '</span></div>';
   } else {
     diffHtml = '';
   }
   const comps = (v.comps || []).map(c => {
     const name = c.url ? '<a href="' + esc(c.url) + '" target="_blank" rel="noopener noreferrer">' + esc(c.address) + '</a>' : esc(c.address);
     const bits = [];
-    if (c.soldDate) bits.push('<span class="comp-bit">Sold ' + esc(fmtMonth(c.soldDate)) + '</span>');
+    if (c.soldDate) bits.push('<span class="comp-bit" role="group"' + labels('Sold ' + fmtMonth(c.soldDate)) + '>' + ICONS.sold + esc(fmtMonth(c.soldDate)) + '</span>');
     if (c.lastListPrice) bits.push('<s class="comp-bit comp-list"' + a11y('Last list price: ' + money(c.lastListPrice)) + '>' + esc(money(c.lastListPrice)) + '</s>');
     if (c.estSalePrice) bits.push('<span class="comp-bit comp-sale"' + a11y('Estimated sale price: ' + money(c.estSalePrice)) + '>~' + esc(money(c.estSalePrice)) + '</span>');
-    if (c.sqft) bits.push('<span class="comp-bit"' + a11y(Number(c.sqft).toLocaleString() + ' square feet') + '>' + ICONS.sqft + esc(Number(c.sqft).toLocaleString()) + ' sqft</span>');
+    if (c.sqft) bits.push('<span class="comp-bit"' + a11y(Number(c.sqft).toLocaleString() + ' square feet') + '>' + ICONS.sqft + esc(Number(c.sqft).toLocaleString()) + '</span>');
     if (c.acres) bits.push('<span class="comp-bit"' + a11y(c.acres + ' acres') + '>' + ICONS.acres + esc(c.acres) + ' ac</span>');
     return '<div class="comp"><div class="comp-top"><span>' + name + '</span></div><div class="comp-sub comp-facts">' + bits.join('') + '</div>' + (c.note ? '<div class="comp-sub">' + esc(c.note) + '</div>' : '') + '</div>';
   }).join('');
-  return '<h3><span>Value estimate</span>' + (guess ? '' : valueBadge(h)) + '</h3>' +
+  const confidence = v.confidence === 'high' ? 'High' : v.confidence === 'medium' ? 'Medium' : 'Low';
+  const level = v.confidence === 'high' ? 3 : v.confidence === 'medium' ? 2 : 1;
+  const confidenceIcon = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+    [0,1,2].map(i => '<rect x="' + (3 + i * 7) + '" y="' + (15 - i * 6) + '" width="4" height="' + (6 + i * 6) + '" rx="1" opacity="' + (i < level ? '1' : '.22') + '"/>').join('') + '</svg>';
+  return sectionHead('estimated', 'Value estimate') +
     '<div class="value-card">' +
       '<div class="value-grid">' +
         '<div>' + iconValue('value-v', 'estimated', 'Estimated value', money(v.estimated)) + '</div>' +
         diffHtml +
       '</div>' +
       '<p class="value-why">' + esc(v.rationale) + '</p>' +
-      '<span class="value-conf">Confidence: ' + esc(v.confidence === 'medium' ? 'Medium' : 'Low') + '</span>' +
-      (comps ? '<div class="comps"><div class="value-k" style="margin-top:10px">Closed sales used (Texas does not disclose sale prices; struck-through = last list price; ~ = est. sale, 6.4% below last list)</div>' + comps + '</div>' : '') +
-      '<div class="value-note">Comps-based estimate, not an appraisal. <button type="button" data-value-info>How it\'s estimated</button></div>' +
+      '<div class="value-meta"><span class="value-conf" role="img"' + labels('Confidence: ' + confidence) + '>' + confidenceIcon + '</span>' +
+      '<button type="button" class="info-btn" data-value-info' + labels('How the value estimate works') + '>' + ICONS.info + '</button></div>' +
+      (comps ? '<div class="comps"><div class="value-k" style="margin-top:10px">' + namedIcon('home', 'Comparable closed sales. Texas does not disclose sale prices; struck-through = last list price; ~ = estimated sale price.') + '</div>' + comps + '</div>' : '') +
     '</div>';
 }
 
@@ -1556,8 +1732,8 @@ function detailHtml(h) {
   const src = photos[idx] || h.photo;
   const hiddenNow = isHidden(h);
   const hideBtnHtml = hiddenNow
-    ? '<button class="detail-hide-btn" id="detailHideBtn" type="button">' + ICONS.restore + 'Restore</button>'
-    : '<button class="detail-hide-btn" id="detailHideBtn" type="button">' + ICONS.close + 'Hide</button>';
+    ? '<button class="detail-hide-btn" id="detailHideBtn" type="button"' + labels('Restore home') + '>' + ICONS.restore + '</button>'
+    : '<button class="detail-hide-btn" id="detailHideBtn" type="button"' + labels('Hide home') + '>' + ICONS.hide + '</button>';
 
   const tags = [];
   const feature = (icon, label) => '<span class="ftag" role="img" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + ICONS[icon] + '</span>';
@@ -1568,7 +1744,7 @@ function detailHtml(h) {
   const stats = [
     h.beds != null && [ICONS.bed, h.beds, 'Bedrooms', h.beds + ' bedrooms'],
     h.baths != null && [ICONS.bath, h.baths, 'Bathrooms', h.baths + ' bathrooms' + (h.bathNote ? ' (' + h.bathNote + ')' : '')],
-    h.sqft && [ICONS.sqft, Number(h.sqft).toLocaleString() + ' sqft', 'Living area', Number(h.sqft).toLocaleString() + ' square feet' + (h.sqftSource ? ' (from ' + h.sqftSource + ')' : '')],
+    h.sqft && [ICONS.sqft, Number(h.sqft).toLocaleString(), 'Living area', Number(h.sqft).toLocaleString() + ' square feet' + (h.sqftSource ? ' (from ' + h.sqftSource + ')' : '')],
     h.acres && [ICONS.acres, h.acres + ' ac', 'Lot size', 'Lot size: ' + h.acres + ' acres'],
     h.garage != null && [ICONS.garage, h.garage, 'Garage', h.garage + '-car garage'],
     h.year && [ICONS.year, h.year, 'Year built', 'Year built: ' + h.year],
@@ -1577,27 +1753,27 @@ function detailHtml(h) {
   // Rating breakdown
   let ratingSection = '';
   if (h.rating != null && h.ratingBreakdown && h.ratingBreakdown.length) {
-    ratingSection = '<h3><span>My rating</span><span class="rating-big">' + ICONS.star + h.rating + ' / 100</span></h3>' +
+    ratingSection = '<h3>' + namedIcon('star', 'My rating', 'section-icon') + '<span class="rating-big" title="My rating: ' + h.rating + ' out of 100">' + h.rating + ' / 100</span><button type="button" class="info-btn detail-rating-info" data-rating-info' + labels('How rating works') + '>' + ICONS.info + '</button></h3>' +
       '<div class="breakdown">' + h.ratingBreakdown.map(b => {
         const pct = Math.round((b.score / b.max) * 100);
-        return '<div class="br-row"><div class="br-top"><span>' + esc(b.label) + (b.unknown ? '<span class="unk-badge">Unknown</span>' : '') + '</span><span>' + b.score + ' / ' + b.max + '</span></div>' +
+        return '<div class="br-row"><div class="br-top"><span>' + esc(b.label) + (b.unknown ? '<span class="unk-badge" role="img"' + labels('Unknown') + '>' + ICONS.unknown + '</span>' : '') + '</span><span>' + b.score + ' / ' + b.max + '</span></div>' +
           '<div class="br-bar"><div class="br-fill" style="width:' + pct + '%"></div></div>' +
           '<div class="br-note">' + esc(b.note) + '</div></div>';
       }).join('') + '</div>';
   }
 
   // Tax section
-  let taxSection = '<h3>Property tax (Travis CAD)</h3>';
+  let taxSection = sectionHead('annualTax', 'Property tax (Travis CAD)');
   if (h.tax && h.tax.appraised != null) {
     const t = h.tax;
-    const mktNote = (t.market && t.market !== t.appraised) ? '<div class="tax-note">TCAD market value: ' + money(t.market) + ' (appraised reflects cap/limitation).</div>' : '';
+    const mktNote = (t.market && t.market !== t.appraised) ? '<div class="tax-note">' + iconValue('parcel-v', 'estimated', 'Travis CAD market value (appraised value reflects cap/limitation)', money(t.market)) + '</div>' : '';
     const landNote = t.landOnly ? '<div class="tax-note">Appraised as land only (new construction / tear-down lot).</div>' : '';
     let unitsHtml = (t.units && t.units.length)
       ? '<div class="tax-units">' + t.units.map(u => '<div class="tax-unit"><span>' + esc(u.name) + '</span><span>' + Number(u.rate).toFixed(4) + '%</span></div>').join('') + '</div>'
       : '';
     let combinedNote = '';
     if (t.combined && t.parcels && t.parcels.length) {
-      combinedNote = '<div style="font-size:13px;font-weight:600;margin-bottom:10px">' + esc(t.combinedLabel || ('Combined value of ' + t.parcels.length + ' Travis CAD parcels')) + '</div>';
+      combinedNote = '<div class="combined-note"' + a11y(t.combinedLabel || ('Combined value of ' + t.parcels.length + ' Travis CAD parcels')) + '>' + ICONS.layers + esc(t.parcels.length) + '</div>';
       unitsHtml = '<div class="tax-units">' + t.parcels.map(p =>
         '<div style="margin-bottom:8px"><div class="tax-unit"><strong>' + esc(p.situs) + ' (Parcel ' + esc(p.pid) + ')</strong></div>' +
         '<div class="parcel-values">' +
@@ -1631,14 +1807,15 @@ function detailHtml(h) {
   let mapSection = '';
   if (hasCoords(h)) {
     const dists = DATA.schools.map(s => ({ s, mi: haversineMi(h.lat, h.lng, s.lat, s.lng) })).sort((a, b) => a.mi - b.mi);
-    mapSection = '<h3><span>Location &amp; schools</span><label class="dmap-toggle"><input type="checkbox" id="detailSchoolsToggle" checked> Show schools</label></h3>' +
-      '<div class="dmap-wrap"><div class="dmap" id="detailMap"></div><button class="dmap-cover" id="dmapCover" type="button"><span>Tap map to interact</span></button></div>' +
+    mapSection = sectionHead('map', 'Location & schools', '<label class="dmap-toggle" title="Show schools"><input type="checkbox" id="detailSchoolsToggle" aria-label="Show schools" title="Show schools" checked>' + ICONS.cap + '</label>') +
+      '<div class="dmap-wrap"><div class="dmap" id="detailMap"></div><button class="dmap-cover" id="dmapCover" type="button"' + labels('Tap map to interact') + '><span>' + ICONS.move + '</span></button></div>' +
       '<div class="school-dists">' + dists.map(d =>
         '<div class="sdist ' + schoolClass(d.s.group) + '"><span class="sdist-name"><i class="dot"></i>' + esc(d.s.name) + '</span><span class="sdist-mi">' + d.mi.toFixed(1) + ' mi</span></div>'
       ).join('') + '</div>';
   }
 
-  const links = (h.urls || []).map(u => '<a class="source-link" href="' + esc(u.href) + '" target="_blank" rel="noopener noreferrer">' + esc(u.label) + ICONS.ext + '</a>').join('');
+  function shortSource(src) { return src === 'Austin Luxury Network' ? 'ALN' : (src === 'Unlock MLS' ? 'MLS' : src); }
+  const links = (h.urls || []).map(u => '<a class="source-link" href="' + esc(u.href) + '" target="_blank" rel="noopener noreferrer"' + labels(u.label) + '>' + esc(shortSource(u.label)) + ICONS.ext + '</a>').join('');
   const navBtns = photos.length > 1
     ? '<button class="photo-nav prev" id="dPrev" type="button" aria-label="Previous photo">' + ICONS.prev + '</button>'
       + '<button class="photo-nav next" id="dNext" type="button" aria-label="Next photo">' + ICONS.next + '</button>'
@@ -1647,22 +1824,25 @@ function detailHtml(h) {
 
   return '<div class="detail-bar"><button class="circle-close" id="closeDetail" type="button" aria-label="Close details">' + ICONS.close + '</button>' + hideBtnHtml + '</div>' +
     '<div class="photo detail-photo" id="detailPhoto">' +
-      (src ? '<img id="detailImg" src="' + esc(src) + '" alt="' + esc(h.address) + '" draggable="false">' : '<div class="photo-empty">No photo</div>') +
-      '<div class="badges-tl">' + (h.rating != null ? '<span class="rating-pill">' + ICONS.star + h.rating + '</span>' : '') + (h.recent ? '<span class="badge-new">New</span>' : '') + '</div>' +
+      (src ? '<img id="detailImg" src="' + esc(src) + '" alt="' + esc(h.address) + '" draggable="false">' : ('<div class="photo-empty">' + namedIcon('home', 'No photo') + '</div>')) +
+      '<div class="badges-tl">' + (h.rating != null ? '<span class="rating-pill">' + ICONS.star + h.rating + '</span>' : '') + '</div>' +
       navBtns +
-      '<div class="source-badges">' + h.sources.map(s => '<span class="src-tag">' + esc(s) + '</span>').join('') + '</div>' +
+      '<div class="source-badges">' + h.sources.map(s => '<span class="src-tag" title="' + esc(s) + '">' + esc(shortSource(s)) + '</span>').join('') + '</div>' +
     '</div>' +
     '<div class="detail-content">' +
       '<h2 id="detailTitle">' + esc(h.address) + '</h2>' +
       '<div class="detail-sub">' + esc([h.city, h.zip].filter(Boolean).join(', TX ')) + '</div>' +
       '<div class="detail-price-row">' +
-        '<div><div><span class="detail-price">' + (isGuess(h) ? '~' + esc(moneyM(h.value.estimated)) + '<span class="est-tag">est.</span>' : esc(h.priceLabel || money(h.price))) + '</span>' + (h.ppsf ? '<span class="detail-ppsf">$' + Number(h.ppsf).toLocaleString() + '/sqft' + (h.ppsfEstimated ? ' est.' : '') + '</span>' : '') + '</div>' +
-        (isGuess(h) ? '<div class="upon-note">Asking price upon request. The price shown is the comps-based estimate.</div>' : '') +
-        (h.dom != null ? '<div class="detail-dom"' + a11y(h.dom + ' days on market') + '>' + ICONS.dom + esc(h.dom) + 'd</div>' : '') + '</div>' +
+        '<div><div>' + (isGuess(h)
+          ? '<span class="detail-price" role="group"' + labels('Asking price upon request. The price shown is the comps-based estimate.') + '>~' + esc(moneyM(h.value.estimated)) + '</span>'
+          : '<span class="detail-price">' + esc(h.priceLabel || money(h.price)) + '</span>') + '</div>' +
+        (h.dom != null ? '<div class="detail-dom"' + a11y(h.dom + ' days on market') + '>' + ICONS.dom + esc(h.dom) + '</div>' : '') + '</div>' +
         (tags.length ? '<div class="detail-tags">' + tags.join('') + '</div>' : '') +
       '</div>' +
-      '<div class="stats">' + stats.map(([ic, val, lbl, full]) => '<div class="stat"' + a11y(full || (lbl + ': ' + val)) + '>' + ic + '<span class="stat-v">' + esc(val) + '</span></div>').join('') + '</div>' +
-      (h.desc ? '<h3>About this home</h3><p class="description">' + esc(h.desc) + '</p>' : '') +
+            '<div class="stats">' + stats.map(([ic, val, lbl, full]) => lbl === 'Living area'
+        ? '<div class="stat stat-sqft">' + '<span class="sqft-base"' + a11y(full || ('Living area: ' + val)) + '>' + ic + '<span class="stat-v">' + esc(val) + '</span></span>' + ppsfHtml(h) + '</div>'
+        : '<div class="stat"' + a11y(full || (lbl + ': ' + val)) + '>' + ic + '<span class="stat-v">' + esc(val) + '</span></div>').join('') + '</div>' +
+      (h.desc ? sectionHead('about', 'About this home') + '<p class="description">' + esc(h.desc) + '</p>' : '') +
       ratingSection +
       taxSection +
       mapSection +
@@ -1679,6 +1859,7 @@ function openDetail(id) {
   state.detailId = id;
   state.detailOpen = true;
   state.hovered = null;
+  markViewed(h);
   $('detail').innerHTML = detailHtml(h);
   $('overlay').hidden = false;
   $('detail').scrollTop = 0;
@@ -1750,7 +1931,9 @@ function syncView() {
   const mapVisible = mobile.matches && state.mapOpen;
   document.body.classList.toggle('map-open', mapVisible);
   document.body.classList.toggle('locked', state.detailOpen || mapVisible || !$('infoOverlay').hidden || !$('valueOverlay').hidden);
-  $('viewToggle').innerHTML = mapVisible ? ICONS.list + 'Show list' : ICONS.map + 'Show map';
+  $('viewToggle').innerHTML = mapVisible ? ICONS.list : ICONS.map;
+  $('viewToggle').setAttribute('aria-label', mapVisible ? 'Show list' : 'Show map');
+  $('viewToggle').title = mapVisible ? 'Show list' : 'Show map';
   $('viewToggle').setAttribute('aria-pressed', String(mapVisible));
 }
 window.addEventListener('popstate', () => {
@@ -1762,15 +1945,20 @@ window.addEventListener('popstate', () => {
 function render(refit) {
   const hc = hiddenCount();
   $('hiddenToggle').hidden = hc === 0 && !state.showHidden;
-  $('hiddenToggle').textContent = 'Hidden (' + hc + ')';
+  $('hiddenToggle').innerHTML = ICONS.hide + '<span>' + hc + '</span>';
+  $('hiddenToggle').setAttribute('aria-label', 'Hidden homes (' + hc + ')');
+  $('hiddenToggle').title = 'Hidden homes (' + hc + ')';
   $('hiddenToggle').classList.toggle('active', state.showHidden);
   $('hiddenToggle').setAttribute('aria-pressed', String(state.showHidden));
   $('restoreAllBtn').hidden = !(state.showHidden && hc > 0);
 
   const rows = visible();
-  $('count').textContent = (state.showHidden ? 'Hidden: ' : '') + rows.length + (rows.length === 1 ? ' home' : ' homes');
-  $('sortNote').textContent = $('sort').selectedOptions[0].textContent;
-  $('sortLabel').textContent = $('sortNote').textContent;
+  const countLabel = rows.length + (state.showHidden ? ' hidden' : '') + (rows.length === 1 ? ' home' : ' homes');
+  $('count').innerHTML = (state.showHidden ? ICONS.hide : ICONS.home) + '<span>' + rows.length + '</span>';
+  $('count').setAttribute('aria-label', countLabel);
+  $('count').title = countLabel;
+  $('sort').title = 'Sort homes: ' + $('sort').selectedOptions[0].textContent;
+  document.querySelector('.sort').title = $('sort').title;
   $('clearSearch').hidden = !state.q;
   document.querySelectorAll('#source button').forEach(b => {
     const on = b.dataset.v === state.source;
@@ -1885,15 +2073,17 @@ document.querySelectorAll('.sg').forEach(c => c.addEventListener('change', () =>
 
 // How Rating Works panel
 $('weightList').innerHTML = (DATA.criteria || []).map(c =>
-  '<div class="weight-row"><span>' + esc(c.label) + '</span><strong>' + c.max + ' pts</strong></div>'
-).join('') + '<div class="weight-row" style="background:#222;color:#fff;border-color:#222"><span>Total</span><strong>100 pts</strong></div>';
-$('ratingInfoBtn').addEventListener('click', () => { $('infoOverlay').hidden = false; syncView(); $('closeInfo').focus(); });
+  '<div class="weight-row"><span>' + esc(c.label) + '</span><strong title="Points">' + c.max + '</strong></div>'
+).join('') + '<div class="weight-row" style="background:#222;color:#fff;border-color:#222"><span>∑</span><strong title="Total points" aria-label="Total: 100 points">100</strong></div>';
+function openRatingInfo() { $('infoOverlay').hidden = false; syncView(); $('closeInfo').focus(); }
+$('ratingInfoBtn').addEventListener('click', openRatingInfo);
+$('detail').addEventListener('click', e => { if (e.target.closest('[data-rating-info]')) openRatingInfo(); });
 
 // Value estimate explanation
 (function () {
   const m = DATA.valueMethod || {};
   const src = (m.sources || []).map(s => '<li><a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.label) + '</a></li>').join('');
-  $('valueInfoText').innerHTML = [m.summary, m.salePriceNote, m.tcadNote, m.badgeNote, 'Homes priced upon request show the estimated value as a guessed price, marked "est.".', m.disclaimer]
+  $('valueInfoText').innerHTML = [m.summary, m.salePriceNote, m.tcadNote, m.badgeNote, 'Homes priced upon request show the estimated value as a guessed price, marked with ~.', m.disclaimer]
     .filter(Boolean).map(t => '<p>' + esc(t) + '</p>').join('') + (src ? '<p><strong>Sources</strong></p><ul>' + src + '</ul>' : '');
 })();
 function openValueInfo() { $('valueOverlay').hidden = false; syncView(); $('closeValue').focus(); }
@@ -1937,6 +2127,21 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
+// Give every accessible icon control a matching tooltip, including dynamically rendered ones.
+function fillControlTitles(root) {
+  const selector = 'button, a[href], select, input';
+  const els = [];
+  if (root.nodeType === 1 && root.matches(selector)) els.push(root);
+  if (root.querySelectorAll) els.push(...root.querySelectorAll(selector));
+  for (const el of els) {
+    const label = el.getAttribute('aria-label');
+    if (label && !el.hasAttribute('title')) el.setAttribute('title', label);
+  }
+}
+new MutationObserver(records => {
+  for (const rec of records) rec.addedNodes.forEach(fillControlTitles);
+}).observe(document.body, { childList: true, subtree: true });
+
 // Initial render
 changeSchools();
 render(true);
@@ -1955,10 +2160,12 @@ def main():
     ap.add_argument("--ratings", default="/workspace/home_ratings.json")
     ap.add_argument("--tax", default="/workspace/tax_data.json")
     ap.add_argument("--values", default="/workspace/home_values.json")
-    ap.add_argument("--photo-repo", action="append", default=[], help="Overflow photo repo DIR=BASE_URL")
+    ap.add_argument("--photo-repo", action="append", default=[], help="Overflow photo repo DIR=BASE_URL (defaults to the local overflow repo when present)")
     ap.add_argument("--max-repo-mb", type=float, default=800.0)
     ap.add_argument("--quality", type=int, default=80)
     args = ap.parse_args()
+    if not args.photo_repo and os.path.isdir(DEFAULT_PHOTO_REPO.split("=", 1)[0]):
+        args.photo_repo = [DEFAULT_PHOTO_REPO]
     build(args.snapshot, args.photos, args.out, args.ratings, args.tax, args.photo_repo, args.max_repo_mb, args.quality, args.values)
 
 
