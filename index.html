@@ -84,7 +84,9 @@
     border-radius:14px; background:#efedea; box-shadow:0 1px 4px rgba(0,0,0,.06);
     touch-action:pan-y; user-select:none; -webkit-user-select:none;
   }
+  .photo, .photo * { -webkit-tap-highlight-color:transparent; -webkit-touch-callout:none; }
   .photo img {
+    transition:none; animation:none;
     width:100%; height:100%; object-fit:cover; display:block;
     -webkit-user-drag:none; user-select:none; -webkit-user-select:none;
     pointer-events:none;
@@ -108,6 +110,8 @@
     display:grid; place-items:center; cursor:pointer; padding:0;
     box-shadow:0 2px 8px rgba(0,0,0,.22);
   }
+.photo button { touch-action:manipulation; }
+  .card, .card * { -webkit-tap-highlight-color:transparent; }
   .hide-btn:hover { background:#222; color:#fff; }
   .hide-btn svg { width:16px; height:16px; }
   .restore-btn {
@@ -627,12 +631,27 @@ function cardHtml(h, i) {
   '</article>';
 }
 
-// Attach instant zero-animation touch swipe to any .photo element
+// Attach instant zero-animation touch swipe and side taps to any .photo element
 function attachSwipe(photoEl, getHome, onSwitch) {
-  let sx = 0, sy = 0, dx = 0, locked = null, swiped = false;
+  let gesture = null;
+  const controls = 'button, a, input, select, textarea, [role="button"]';
+  function isControl(target) {
+    const c = target && target.closest ? target.closest(controls) : null;
+    return !!c && photoEl.contains(c);
+  }
+  let sx = 0, sy = 0, dx = 0, locked = null, swiped = false, touchActive = false;
   photoEl.addEventListener('touchstart', e => {
-    if (e.touches.length !== 1) return;
-    if (e.target.closest('button')) return;
+    if (e.touches.length !== 1) {
+      if (gesture) gesture.moved = true;
+      locked = null;
+      return;
+    }
+    sx = 0; sy = 0; dx = 0; locked = null; swiped = false;
+    if (e.target.closest('button')) {
+      touchActive = false;
+      return;
+    }
+    touchActive = true;
     const h = getHome();
     if (!h || !h.photos || h.photos.length <= 1) return;
     const t = e.touches[0];
@@ -641,7 +660,7 @@ function attachSwipe(photoEl, getHome, onSwitch) {
   }, { passive: true });
 
   photoEl.addEventListener('touchmove', e => {
-    if (e.touches.length !== 1 || swiped) return;
+    if (!touchActive || e.touches.length !== 1 || swiped) return;
     const h = getHome();
     if (!h || !h.photos || h.photos.length <= 1) return;
     const t = e.touches[0];
@@ -660,14 +679,67 @@ function attachSwipe(photoEl, getHome, onSwitch) {
     }
   }, { passive: false });
 
-  photoEl.addEventListener('touchend', () => {
+  photoEl.addEventListener('touchend', e => {
+    if (!touchActive) return;
+    const t = e.changedTouches && e.changedTouches[0];
+    if (t && gesture && Math.hypot(t.clientX - gesture.x, t.clientY - gesture.y) > 10) gesture.moved = true;
     if (locked === 'x' && !swiped && Math.abs(dx) >= 22) {
       swiped = true;
       state.suppressClickUntil = Date.now() + 450;
       onSwitch(dx < 0 ? 1 : -1);
     }
+    if (gesture && (swiped || locked !== null)) gesture.moved = true;
     locked = null;
+    touchActive = false;
   }, { passive: true });
+
+  photoEl.addEventListener('touchcancel', () => {
+    if (gesture) gesture.moved = true;
+    locked = null;
+    touchActive = false;
+  }, { passive: true });
+
+  // Track touch and mouse movements so scrolling and dragging never count as taps.
+  photoEl.addEventListener('pointerdown', e => {
+    if (!e.isPrimary) {
+      if (gesture) gesture.moved = true;
+      return;
+    }
+    gesture = { id:e.pointerId, x:e.clientX, y:e.clientY, moved:false };
+  });
+  function checkMove(e) {
+    if (!gesture) return;
+    if (e.pointerId !== gesture.id) return;
+    if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > 10) gesture.moved = true;
+  }
+  photoEl.addEventListener('pointermove', checkMove);
+  photoEl.addEventListener('pointerup', checkMove);
+  photoEl.addEventListener('pointercancel', () => { if (gesture) gesture.moved = true; });
+  photoEl.addEventListener('pointerleave', e => {
+    if (gesture && e.pointerType === 'mouse' && e.buttons) gesture.moved = true;
+  });
+
+  photoEl.addEventListener('click', e => {
+    // Buttons (hide, restore, arrows) handle their own clicks exactly once.
+    if (isControl(e.target)) { gesture = null; return; }
+    const g = gesture;
+    gesture = null;
+    if ((g && g.moved) || Date.now() < state.suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const h = getHome();
+    if (!h || !h.photos || h.photos.length <= 1) return; // single photo: open the listing
+    const rect = photoEl.getBoundingClientRect();
+    if (!rect.width) return;
+    const pos = (e.clientX - rect.left) / rect.width;
+    if (pos < 0.33 || pos >= 0.67) {
+      e.preventDefault();
+      e.stopPropagation();
+      onSwitch(pos < 0.33 ? -1 : 1);
+    }
+  });
 }
 
 // IntersectionObserver preloads 2nd & last photo of cards near viewport
