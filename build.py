@@ -198,6 +198,24 @@ def load_values(values_path, snapshot):
     return doc
 
 
+def strip_private_tokens(value):
+    """Remove access tokens from URLs before writing the public site."""
+    import re
+    from urllib.parse import urlsplit, urlunsplit
+
+    if isinstance(value, dict):
+        return {k: strip_private_tokens(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [strip_private_tokens(v) for v in value]
+    if isinstance(value, str) and re.search(r"token(?:=|%3d)", value, re.I):
+        if re.match(r"^https?://", value):
+            parts = urlsplit(value)
+            query = [q for q in parts.query.split("&") if q and not re.match(r"(?:access_)?token(?:=|%3d)", q, re.I)]
+            value = urlunsplit((parts.scheme, parts.netloc, parts.path, "&".join(query), parts.fragment))
+        value = re.sub(r"(?:[?&])?token(?:=|%3d)[^&#\s\"']*", "", value, flags=re.I)
+    return value
+
+
 def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_repo_mb, quality, values_path="/workspace/home_values.json"):
     snap = json.load(open(snapshot))
     values_doc = load_values(values_path, snapshot)
@@ -411,6 +429,12 @@ def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_re
         "schools": snap["schools"],
         "valueMethod": values_doc.get("method") or {},
     }
+    # Never publish private OneHome access tokens.
+    data = strip_private_tokens(data)
+    published = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if "token=" in published.lower() or "token%3d" in published.lower():
+        raise RuntimeError("Published data still contains a private token")
+
     with open(os.path.join(out, "data.json"), "w") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
 
