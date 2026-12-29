@@ -40,7 +40,11 @@ def acres_text(a):
     if a in (None, ""):
         return None
     try:
-        return "%g" % round(float(a), 2)
+        from decimal import Decimal
+        value = Decimal(str(a).strip())
+        if not value.is_finite():
+            return str(a)
+        return format(value, "f")
     except Exception:
         return str(a)
 
@@ -369,6 +373,304 @@ def attach_renderings(homes):
         h["renderings"] = flags
 
 
+LISTING_DATES_PATH = "/workspace/listing_dates.json"
+MLS_EVIDENCE_PATH = "/workspace/mls_evidence.json"
+
+
+def track_listing_dates(homes, originals, snap, out):
+    """Fill days on market from saved listing evidence and advance it with time."""
+    import re
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from bs4 import BeautifulSoup
+
+    tz = ZoneInfo("America/Chicago")
+    today = datetime.now(tz).date()
+
+    def parse_date(v):
+        if not v or not isinstance(v, str):
+            return None
+        v = v.strip()
+        try:
+            d = date.fromisoformat(v[:10])
+        except ValueError:
+            d = None
+            for fmt in ("%m/%d/%Y", "%m/%d/%y", "%b %d, %Y", "%B %d, %Y"):
+                try:
+                    d = datetime.strptime(v, fmt).date()
+                    break
+                except ValueError:
+                    pass
+        if d and date(1990, 1, 1) <= d <= today:
+            return d
+        return None
+
+    def parse_days(v):
+        if v is None or isinstance(v, bool):
+            return None
+        m = re.fullmatch(r"\s*(\d[\d,]*)(?:\.0+)?\s*(?:days?)?\s*", str(v), re.I)
+        return int(m.group(1).replace(",", "")) if m else None
+
+    def read_json(path):
+        if not os.path.exists(path):
+            return {}
+        with open(path) as f:
+            return json.load(f)
+
+    saved = read_json(LISTING_DATES_PATH)
+    evidence = read_json(MLS_EVIDENCE_PATH)
+    previous = {h["id"]: h for h in read_json(os.path.join(out, "data.json")).get("homes", [])}
+    as_of = parse_date(snap.get("asOf")) or today
+
+    date_labels = {"listed on", "listing date", "list date", "listed date", "on market date", "date listed", "on market since"}
+    day_labels = {"days on onehome", "days on market", "dom"}
+
+    def read_detail(path, source):
+        if not os.path.exists(path):
+            return None
+        observed = datetime.fromtimestamp(os.path.getmtime(path), tz).date()
+        with open(path, errors="ignore") as f:
+            soup = BeautifulSoup(f.read(), "html.parser")
+        pairs = []
+        for b in soup.select(".info-item-block"):
+            spans = b.find_all("span", recursive=False)
+            if len(spans) >= 2:
+                pairs.append((spans[0].get_text(" ", strip=True), spans[1].get_text(" ", strip=True)))
+        for title in soup.select(".item-title"):
+            item = title.find_next_sibling(class_="item")
+            if item is not None:
+                for icon in item.find_all("aotf-icon"):
+                    icon.decompose()
+                pairs.append((title.get_text(" ", strip=True), item.get_text(" ", strip=True)))
+        for x in soup(["script", "style", "svg", "noscript"]):
+            x.decompose()
+        lines = [l.strip() for l in soup.get_text("\n").splitlines() if l.strip()]
+        for i, line in enumerate(lines[:-1]):
+            label = line.rstrip(":").strip().lower()
+            if label in date_labels or label in day_labels:
+                pairs.append((line, lines[i + 1]))
+            else:
+                m = re.fullmatch(r"([^:]{2,30}):\s*(.+)", line)
+                if m and (m.group(1).strip().lower() in date_labels | day_labels):
+                    pairs.append((m.group(1), m.group(2)))
+
+        explicit = days = None
+        for label, value in pairs:
+            key = label.strip().rstrip(":").strip().lower()
+            if explicit is None and key in date_labels:
+                explicit = parse_date(value)
+            if days is None and key in day_labels:
+                days = parse_days(value)
+        return {"date": explicit, "days": days, "observed": observed, "source": source}
+
+    def public_lookup(h, mls):
+        import urllib.request
+        suffix = {"drive":"dr","lane":"ln","street":"st","avenue":"ave","road":"rd",
+                  "court":"ct","cove":"cv","place":"pl","boulevard":"blvd",
+                  "parkway":"pkwy","circle":"cir","trail":"trl"}
+        words = re.sub(r"[^a-z0-9]+", " ", str(h.get("address") or "").lower()).split()
+        slug = "-".join(suffix.get(w, w) for w in words)
+        url = f"https://www.realestateinaustin.com/property-search/detail/44/{mls}/{slug}-austin-tx-{h.get('zip') or ''}/"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                body = resp.read().decode("utf-8", "ignore")
+            soup = BeautifulSoup(body, "html.parser")
+            title = soup.title.get_text(" ", strip=True) if soup.title else ""
+            if not re.search(r"\bMLS\s*#?\s*" + re.escape(mls) + r"\b", title):
+                return None, None
+            dates = set()
+            def walk(x):
+                if isinstance(x, dict):
+                    if x.get("@type") == "RealEstateListing":
+                        d = parse_date(x.get("datePosted"))
+                        if d:
+                            dates.add(d)
+                    for v in x.values():
+                        walk(v)
+                elif isinstance(x, list):
+                    for v in x:
+                        walk(v)
+            for script in soup.find_all("script", type="application/ld+json"):
+                try:
+                    walk(json.loads(script.get_text()))
+                except (ValueError, TypeError):
+                    pass
+            if len(dates) == 1:
+                return dates.pop(), url
+        except Exception as ex:
+            print(f"Listing date lookup failed for {h.get('address')}: {type(ex).__name__}")
+            if getattr(ex, "code", None) not in (404, 410):
+                transient[hid] = True
+        return None, None
+
+    local = os.path.abspath(out) == os.path.abspath(HERE)
+    transient = {}
+    for rec in homes:
+        h = originals[rec["id"]]
+        hid = h["id"]
+        old = dict(saved.get(hid) or {})
+        prev = previous.get(hid) or {}
+        if not old and prev.get("listedOn"):
+            old = {k: prev.get(k) for k in ("listedOn", "listedOnBasis", "listedOnSource")}
+            old["observedOn"] = prev.get("listedOnObserved")
+
+        mls = str(h.get("mls") or (hid[4:] if hid.startswith("mls-") else "") or "")
+        ev = evidence.get("mls-" + mls) or evidence.get(hid) or {}
+        if not isinstance(ev, dict):
+            ev = {}
+
+        observations = []
+        explicit_dates = []
+
+        def add_observation(days, observed, source, priority):
+            n = parse_days(days)
+            if n is not None and observed:
+                observations.append({
+                    "anchor": observed - timedelta(days=n),
+                    "observed": observed,
+                    "source": source,
+                    "priority": priority,
+                })
+
+        # Remember when a snapshot count was first recorded: later refreshes may
+        # advance the snapshot's asOf while leaving an unchanged home's count alone.
+        raw_days = parse_days(h.get("dom"))
+        snapshot_obs = old.get("snapshot") or {}
+        if raw_days is not None:
+            specified = parse_date(h.get("domAsOf"))
+            if specified:
+                snap_observed = specified
+            elif snapshot_obs.get("dom") == raw_days and parse_date(snapshot_obs.get("asOf")):
+                snap_observed = parse_date(snapshot_obs["asOf"])
+            else:
+                snap_observed = as_of
+            add_observation(raw_days, snap_observed, "listings snapshot", 2)
+            snapshot_obs = {"dom": raw_days, "asOf": snap_observed.isoformat()}
+        else:
+            snapshot_obs = {}
+
+        details = []
+        if mls:
+            details.append((f"/workspace/onehome_details/{mls}.html", "OneHome", 3))
+        aln_id = hid[4:] if hid.startswith("aln-") else None
+        if not aln_id:
+            for u in h.get("urls") or []:
+                m = re.search(r"austinluxurynetwork\.com/l/([a-zA-Z0-9]+)", str(u.get("href") or ""))
+                if m:
+                    aln_id = m.group(1)
+                    break
+        if aln_id:
+            details.append((f"/workspace/aln_details/{aln_id}.html", "Austin Luxury Network", 3 if hid.startswith("aln-") else 1))
+
+        for path, source, priority in details:
+            d = read_detail(path, source)
+            if not d:
+                continue
+            add_observation(d["days"], d["observed"], source, priority)
+            if d["date"]:
+                explicit_dates.append((d["observed"], priority, d["date"], source))
+
+        # MLS evidence can provide an actual listing date or a dated day count.
+        ev_date = next((d for d in (parse_date(ev.get(k)) for k in ("listedOn", "listingDate", "listDate", "datePosted")) if d), None)
+        public_date = ev_date or parse_date(old.get("publicDate"))
+        public_source = (ev.get("listedOnSource") or "MLS evidence") if ev_date else old.get("publicSource")
+        if ev.get("domAsOf"):
+            add_observation(ev.get("dom", ev.get("daysOnMarket")), parse_date(ev.get("domAsOf")), "MLS evidence", 1)
+
+        old_anchor = parse_date(old.get("listedOn"))
+        old_observed = parse_date(old.get("observedOn"))
+
+        # Look up public dates once for new MLS listings; never use first-seen dates.
+        public_checked = bool(old.get("publicChecked"))
+        if mls and not public_date and not public_checked and local:
+            public_date, public_source = public_lookup(h, mls)
+            public_checked = hid not in transient
+        elif public_date:
+            public_checked = True
+
+        chosen = None
+        basis = None
+        source = None
+        observed = None
+
+        manual = None
+        for k in ("listingDate", "listDate"):
+            manual = manual or parse_date(h.get(k))
+        if h.get("listedOn") and not h.get("listedOnBasis"):
+            manual = parse_date(h.get("listedOn")) or manual
+
+        latest = max(observations, key=lambda o: (o["observed"], o["priority"])) if observations else None
+
+        if manual:
+            chosen, basis, source, observed = manual, "source", "listing snapshot", today
+        else:
+            use_old = bool(old_anchor and (not latest or (old_observed and old_observed > latest["observed"])))
+            if use_old:
+                chosen = old_anchor
+                basis = old.get("listedOnBasis") or "reported days"
+                source = old.get("listedOnSource") or old.get("source")
+                observed = old_observed
+            elif latest:
+                anchor = latest["anchor"]
+                observed = latest["observed"]
+                matching = [(d, s) for _, _, d, s in sorted(explicit_dates, key=lambda x: (x[0], x[1]), reverse=True) if d == anchor]
+                if public_date == anchor:
+                    matching.insert(0, (public_date, public_source))
+                if matching:
+                    chosen, source = matching[0]
+                    basis = "source"
+                else:
+                    chosen = anchor
+                    basis = "reported days"
+                    source = latest["source"]
+            elif explicit_dates:
+                observed, _, chosen, source = max(explicit_dates, key=lambda x: (x[0], x[1]))
+                basis = "source"
+            elif public_date:
+                chosen, basis, source, observed = public_date, "source", public_source, today
+            elif parse_date(h.get("listedOn")):
+                chosen = parse_date(h.get("listedOn"))
+                basis = h.get("listedOnBasis") or "source"
+                source = "listing snapshot"
+                observed = as_of
+
+        if chosen:
+            rec["listedOn"] = chosen.isoformat()
+            rec["listedOnBasis"] = basis
+            rec["listedOnSource"] = source
+            rec["listedOnObserved"] = observed.isoformat() if observed else None
+            rec["dom"] = max(0, (today - chosen).days)
+        else:
+            rec["listedOn"] = None
+            rec["dom"] = None
+
+        entry = {
+            "address": h.get("address"),
+            "listedOn": rec.get("listedOn"),
+            "listedOnBasis": rec.get("listedOnBasis"),
+            "listedOnSource": rec.get("listedOnSource"),
+            "observedOn": rec.get("listedOnObserved"),
+            "snapshot": snapshot_obs,
+        }
+        if public_date:
+            entry["publicDate"] = public_date.isoformat()
+            entry["publicSource"] = public_source
+        if public_checked:
+            entry["publicChecked"] = True
+        saved[hid] = entry
+
+    if local:
+        tmp = LISTING_DATES_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(strip_private_tokens(saved), f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, LISTING_DATES_PATH)
+    missing = [h["address"] for h in homes if h.get("dom") is None]
+    if missing:
+        print("Days on market unknown: " + "; ".join(missing))
+
+
 def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_repo_mb, quality, values_path="/workspace/home_values.json"):
     snap = json.load(open(snapshot))
     values_doc = load_values(values_path, snapshot)
@@ -574,6 +876,7 @@ def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_re
     write_manifest_and_sw(out)
 
     as_of = snap.get("asOf") or date.today().isoformat()
+    track_listing_dates(homes, {h["id"]: h for h in snap["homes"]}, snap, out)
     track_first_seen(homes, out)
     track_remodels(homes)
     attach_renderings(homes)
@@ -1119,6 +1422,22 @@ TEMPLATE = r"""<!DOCTYPE html>
   .quick-new.active { background:#1d4ed8; border-color:#1d4ed8; }
   @media(max-width:820px) { .quick-like { width:32px; padding:0; } }
  
+
+  /* Price and year directly below the address */
+  .price-row { align-items:center; flex-wrap:nowrap; gap:6px; margin-top:5px; }
+  .price-row .price { white-space:nowrap; }
+  .price-year { display:inline-flex; align-items:center; margin-left:auto; color:var(--muted); font-size:14px; white-space:nowrap; }
+  .card-main > .metrics { margin-top:6px; }
+  .preview-text .price-year { font-size:12px; }
+
+  @media (max-width:820px) {
+    .preview-card { gap:10px; align-items:flex-start; }
+    .preview-card .preview-photo-wrap { width:88px; }
+    .preview-card .preview-photo { width:88px; height:100px; }
+    .preview-card .preview-text { padding-right:0; }
+    .preview-card .preview-text > .addr { padding-right:24px; }
+    .preview-card .price-row { gap:5px; }
+  }
 </style>
 </head>
 <body>
@@ -1433,18 +1752,93 @@ window.addEventListener('storage', e => {
 });
 function hiddenCount() { return DATA.homes.filter(isHidden).length; }
 
+function displaySqft(v) {
+  const n = Number(String(v).replace(/,/g, ''));
+  return Number.isFinite(n) ? (Math.floor(n / 100 + 0.5) * 100).toLocaleString('en-US') : String(v);
+}
+function displayAcres(v) {
+  const text = String(v).replace(/,/g, '').trim();
+  const m = /^(\d*)(?:\.(\d+))?$/.exec(text);
+  if (m && (m[1] || m[2])) {
+    const frac = m[2] || '';
+    let tenths = Number(m[1] || 0) * 10 + Number(frac[0] || 0);
+    if (Number(frac[1] || 0) >= 5) tenths++;
+    return (tenths / 10).toFixed(1);
+  }
+  const n = Number(text);
+  return Number.isFinite(n) ? n.toFixed(1) : String(v);
+}
+
+// Round area mentions only when displaying text; stored values remain exact.
+function areaText(value) {
+  if (value == null) return '';
+  const text = String(value);
+  const unit = /(?:acres?|ac|sq\.?\s*ft\.?|sqft|square[ -]f(?:ee|oo)t|sf)\b/iy;
+  const number = /\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+/g;
+  const adj = /^(?:gated|private|wooded|hilly|pristine|lush|level|flat|usable|rolling|Hill|Country|waterfront|beautiful|secluded|prime|heavily|landscaped|park-like)\b[\s-]*/i;
+  return text.replace(number, (match, offset) => {
+    const prev = offset ? text[offset - 1] : '';
+    if (prev && /[\w$.,/]/.test(prev)) return match;
+    let rest = text.slice(offset + match.length);
+    const eat = () => { rest = rest.replace(/^[\s+±–-]*/, ''); };
+    eat();
+    // Lists and ranges such as "0.35 and 0.30 acres".
+    while (true) {
+      const next = /^(?:(?:and|to)\s+)?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)/i.exec(rest);
+      if (!next) break;
+      const consumed = text.length - (offset + match.length) - rest.length;
+      const between = text.slice(offset + match.length, offset + match.length + consumed) + (next[0].match(/^(?:and|to)\s*/i)?.[0] || '');
+      if (!/^\s*(?:,|–|-)\s*$/.test(between) && !/^\s*(?:and|to)\s*$/i.test(between)) break;
+      rest = rest.slice(next[0].length);
+      eat();
+    }
+    let count = 0;
+    while (count++ < 5) {
+      unit.lastIndex = 0;
+      if (unit.exec(rest)) break;
+      const a = adj.exec(rest);
+      if (!a) break;
+      rest = rest.slice(a[0].length);
+    }
+    unit.lastIndex = 0;
+    const u = unit.exec(rest);
+    if (!u) return match;
+    const after = rest.slice(u[0].length);
+    const before = text.slice(Math.max(0, offset - 30), offset);
+    // Preserve rating and filtering thresholds.
+    if (/^\s*(?:\+\s*)?(?:ac(?:res?)?\s*)?\+?\s*target/i.test(rest) ||
+        /^\s*\+/.test(after) ||
+        /(?:target(?:\s+of)?|threshold(?:\s+of)?|minimum(?:\s+of)?|criterion(?:\s+of)?)\s*$/i.test(before) ||
+        (match === '0.75' && /(?:just under|meets|over|above|under)\s*$/i.test(before))) return match;
+    return /^ac/i.test(u[0]) ? displayAcres(match) : displaySqft(match);
+  });
+}
+
+// Keep elapsed days current if the visitor opens the site after the last build.
+(function () {
+  const parts = new Intl.DateTimeFormat('en-US', {timeZone:'America/Chicago', year:'numeric', month:'2-digit', day:'2-digit'}).formatToParts(new Date());
+  const part = k => Number(parts.find(p => p.type === k).value);
+  const today = Date.UTC(part('year'), part('month') - 1, part('day'));
+  DATA.homes.forEach(h => {
+    if (!h.listedOn) return;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(h.listedOn);
+    if (m) h.dom = Math.max(0, Math.round((today - Date.UTC(+m[1], +m[2] - 1, +m[3])) / 86400000));
+  });
+})();
+
 function metricsHtml(h, compact) {
   const items = [];
   const detail = compact === 'detail';
   const add = (icon, value, label) => items.push('<span class="metric" role="img"' + labels(label) + '>' + ICONS[icon] + (value === '' ? '' : esc(value)) + '</span>');
   if (h.beds != null) add('bed', h.beds, h.beds + ' bedrooms');
   if (h.baths != null) add('bath', h.baths, h.baths + ' bathrooms' + (detail && h.bathNote ? ' (' + h.bathNote + ')' : ''));
-  if (h.sqft) items.push('<span class="metric metric-sqft"><span class="sqft-base"' + a11y(Number(h.sqft).toLocaleString() + ' square feet' + (h.sqftSource ? ' (from ' + h.sqftSource + ')' : '')) + '>' + ICONS.sqft + esc(Number(h.sqft).toLocaleString()) + '</span>' + ppsfHtml(h) + '</span>');
-  if (h.acres) add('acres', h.acres + ' ac', h.acres + ' acres');
-  if (detail || !h.remodelYear) {
+  if (h.sqft) items.push('<span class="metric metric-sqft"><span class="sqft-base"' + a11y(displaySqft(h.sqft) + ' square feet' + (h.sqftSource ? ' (from ' + h.sqftSource + ')' : '')) + '>' + ICONS.sqft + esc(displaySqft(h.sqft)) + '</span>' + ppsfHtml(h) + '</span>');
+  if (h.acres) add('acres', displayAcres(h.acres) + ' ac', displayAcres(h.acres) + ' acres');
+  if (detail) {
     if (h.year) add('year', h.year, 'Year built: ' + h.year);
+    if (h.remodelYear) add('remodel', h.remodelYear, 'Remodeled: ' + h.remodelYear + (h.year ? ' (built ' + h.year + ')' : ''));
   }
-  if (h.remodelYear) add('remodel', h.remodelYear, 'Remodeled: ' + h.remodelYear + (h.year ? ' (built ' + h.year + ')' : ''));
+  if (!detail && h.dom != null) add('dom', h.dom, h.dom + ' days on market');
   if (detail) {
     if (h.garage != null) add('garage', h.garage, h.garage + '-car garage');
     if (h.pool) add('pool', '', 'Pool');
@@ -1457,6 +1851,14 @@ function metricsHtml(h, compact) {
     }
   }
   return '<div class="metrics' + (detail ? ' stats' : '') + '">' + items.join('') + '</div>';
+}
+
+function yearItems(h) {
+  const items = [];
+  const add = (icon, value, label) => items.push('<span class="metric" role="img"' + labels(label) + '>' + ICONS[icon] + esc(value) + '</span>');
+  if (h.remodelYear) add('remodel', h.remodelYear, 'Remodeled: ' + h.remodelYear + (h.year ? ' (built ' + h.year + ')' : ''));
+  else if (h.year) add('year', h.year, 'Year built: ' + h.year);
+  return items;
 }
 
 function moneyM(n) {
@@ -1488,11 +1890,12 @@ function valueBadge(h) {
 }
 
 function priceRowHtml(h) {
-  const dom = h.dom != null ? '<span class="dom-inline" role="img" title="' + h.dom + ' days on market" aria-label="' + h.dom + ' days on market">' + ICONS.dom + esc(h.dom) + '</span>' : '';
+  const years = yearItems(h);
+  const year = years.length ? '<span class="price-year">' + years.join('') + '</span>' : '';
   const price = isGuess(h)
     ? '<span class="price est-price" role="group"' + labels('Estimated value; asking price is upon request') + '>~' + esc(moneyM(h.value.estimated)) + '</span>'
     : '<span class="price">' + esc(h.priceLabel || money(h.price)) + '</span>';
-  return '<div class="price-row">' + price + valueBadge(h) + dom + '</div>';
+  return '<div class="price-row">' + price + valueBadge(h) + year + '</div>';
 }
 
 function visible() {
@@ -1564,8 +1967,8 @@ function cardHtml(h, i) {
     '<div class="card-body">' +
       '<div class="card-main">' +
         '<span class="addr">' + esc(h.address) + '</span>' +
-        metricsHtml(h, false) +
         priceRowHtml(h) +
+        metricsHtml(h, false) +
       '</div>' +
       (h.miniMap ? '<span class="card-map" aria-hidden="true"><img src="' + esc(h.miniMap) + '" alt="" loading="lazy" decoding="async" draggable="false"></span>' : '') +
     '</div>' +
@@ -1860,7 +2263,7 @@ function showHomePreview(id) {
   $('preview').innerHTML =
     '<button class="preview-card" type="button" id="previewCard">' +
     '<span class="preview-photo-wrap">' + (h.photo ? '<img class="preview-photo" src="' + esc(h.photo) + '" alt="' + esc(h.address) + '">' : '<span class="preview-photo"></span>') + newBadgeHtml(h) + renderingLabel(h, (h.photos || []).indexOf(h.photo)) + '</span>' +
-    '<span class="preview-text"><span class="addr">' + esc(h.address) + '</span>' + metricsHtml(h, true) + priceRowHtml(h) + '</span></button>' +
+    '<span class="preview-text"><span class="addr">' + esc(h.address) + '</span>' + priceRowHtml(h) + metricsHtml(h, true) + '</span></button>' +
     closePreviewButton();
   $('preview').hidden = false;
   $('previewCard').addEventListener('click', () => launchDetail(h.id));
@@ -1959,9 +2362,9 @@ function valueSectionHtml(h) {
     if (c.soldDate) bits.push('<span class="comp-bit" role="group"' + labels('Sold ' + fmtMonth(c.soldDate)) + '>' + ICONS.sold + esc(fmtMonth(c.soldDate)) + '</span>');
     if (c.lastListPrice) bits.push('<s class="comp-bit comp-list"' + a11y('Last list price: ' + money(c.lastListPrice)) + '>' + esc(money(c.lastListPrice)) + '</s>');
     if (c.estSalePrice) bits.push('<span class="comp-bit comp-sale"' + a11y('Estimated sale price: ' + money(c.estSalePrice)) + '>~' + esc(money(c.estSalePrice)) + '</span>');
-    if (c.sqft) bits.push('<span class="comp-bit"' + a11y(Number(c.sqft).toLocaleString() + ' square feet') + '>' + ICONS.sqft + esc(Number(c.sqft).toLocaleString()) + '</span>');
-    if (c.acres) bits.push('<span class="comp-bit"' + a11y(c.acres + ' acres') + '>' + ICONS.acres + esc(c.acres) + ' ac</span>');
-    return '<div class="comp"><div class="comp-top"><span>' + name + '</span></div><div class="comp-sub comp-facts">' + bits.join('') + '</div>' + (c.note ? '<div class="comp-sub">' + esc(c.note) + '</div>' : '') + '</div>';
+    if (c.sqft) bits.push('<span class="comp-bit"' + a11y(displaySqft(c.sqft) + ' square feet') + '>' + ICONS.sqft + esc(displaySqft(c.sqft)) + '</span>');
+    if (c.acres) bits.push('<span class="comp-bit"' + a11y(displayAcres(c.acres) + ' acres') + '>' + ICONS.acres + esc(displayAcres(c.acres)) + ' ac</span>');
+    return '<div class="comp"><div class="comp-top"><span>' + name + '</span></div><div class="comp-sub comp-facts">' + bits.join('') + '</div>' + (c.note ? '<div class="comp-sub">' + esc(areaText(c.note)) + '</div>' : '') + '</div>';
   }).join('');
   const confidence = v.confidence === 'high' ? 'High' : v.confidence === 'medium' ? 'Medium' : 'Low';
   const level = v.confidence === 'high' ? 3 : v.confidence === 'medium' ? 2 : 1;
@@ -1973,7 +2376,7 @@ function valueSectionHtml(h) {
         '<div>' + iconValue('value-v', 'estimated', 'Estimated value', money(v.estimated)) + '</div>' +
         diffHtml +
       '</div>' +
-      '<p class="value-why">' + esc(v.rationale) + '</p>' +
+      '<p class="value-why">' + esc(areaText(v.rationale)) + '</p>' +
       '<div class="value-meta"><span class="value-conf" role="img"' + labels('Confidence: ' + confidence) + '>' + confidenceIcon + '</span>' +
       '</div>' +
       (comps ? '<div class="comps"><div class="value-k" style="margin-top:10px">' + namedIcon('home', 'Comparable closed sales. Texas does not disclose sale prices; struck-through = last list price; ~ = estimated sale price.') + '</div>' + comps + '</div>' : '') +
@@ -2000,7 +2403,7 @@ function detailHtml(h) {
         const pct = Math.round((b.score / b.max) * 100);
         return '<div class="br-row"><div class="br-top"><span>' + esc(b.label) + (b.unknown ? '<span class="unk-badge" role="img"' + labels('Unknown') + '>' + ICONS.unknown + '</span>' : '') + '</span><span>' + b.score + ' / ' + b.max + '</span></div>' +
           '<div class="br-bar"><div class="br-fill" style="width:' + pct + '%"></div></div>' +
-          '<div class="br-note">' + esc(b.note) + '</div></div>';
+          '<div class="br-note">' + esc(areaText(b.note)) + '</div></div>';
       }).join('') + '</div>' + '<div class="detail-info-end"><button type="button" class="info-btn detail-rating-info" data-rating-info' + labels('How rating works') + '>' + ICONS.info + '</button></div>';
   }
   if (!ratingSection) ratingSection = '<div class="detail-info-end"><button type="button" class="info-btn detail-rating-info" data-rating-info' + labels('How rating works') + '>' + ICONS.info + '</button></div>';
@@ -2031,7 +2434,7 @@ function detailHtml(h) {
       combinedNote += '<div class="tax-note">These parcels have different tax rates. The combined rate is weighted by the appraised value of each parcel. Estimated annual tax adds together the tax calculated for each parcel.</div>';
     }
     if (t.matchNote) {
-      combinedNote += '<div style="font-size:12px;color:#666;margin-bottom:10px">' + esc(t.matchNote) + '</div>';
+      combinedNote += '<div style="font-size:12px;color:#666;margin-bottom:10px">' + esc(areaText(t.matchNote)) + '</div>';
     }
     if (t.ownershipCombined) {
       combinedNote += '<div style="font-size:12px;color:#666;margin-bottom:10px">Whole-property value across all ownership shares.</div>';
@@ -2083,7 +2486,7 @@ function detailHtml(h) {
         '</div>' +
       '</div>' +
       metricsHtml(h, 'detail') +
-      (h.desc ? sectionHead('about', 'About this home') + '<p class="description">' + esc(h.desc) + '</p>' : '') +
+      (h.desc ? sectionHead('about', 'About this home') + '<p class="description">' + esc(areaText(h.desc)) + '</p>' : '') +
       ratingSection +
       taxSection +
       mapSection +
