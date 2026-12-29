@@ -270,6 +270,105 @@ def track_first_seen(homes, out):
         os.replace(tmp, FIRST_SEEN_PATH)
 
 
+REMODEL_PATH = "/workspace/remodel_years.json"
+RENDERINGS_PATH = "/workspace/renderings.json"
+
+
+def detect_remodel_year(h):
+    """Extract an explicitly dated remodel, avoiding years that describe original construction."""
+    import re
+    current = date.today().year
+    years = []
+    for field in ("remodelYear", "yearRenovated", "renovatedYear", "renovationYear"):
+        try:
+            y = int(h.get(field))
+            if 1900 <= y <= current:
+                years.append(y)
+        except (TypeError, ValueError):
+            pass
+
+    year = r"((?:19|20)\d{2})"
+    verb = r"(?:renovated|remodeled|remodelled|restored|refurbished|reimagined|reconstructed|modernized)"
+    noun = r"(?:renovation|remodel|remodelling|remodeling|restoration|refurbishment)"
+    patterns = [
+        rf"\b{verb}\s+{year}\b(?!\s+(?:[a-z-]+\s+)?(?:home|house|residence|estate|property|contemporary|mansion|villa|build|construction)\b)",
+        rf"\b{verb}\s+(?:in|during|throughout|back in)\s+(?:(?:early|late|spring|summer|fall|winter)\s+)?{year}\b",
+        rf"\b{year}\s+(?:(?:full|complete|whole[- ]home|whole[- ]house|gut|major|extensive|comprehensive|top[- ]to[- ]bottom|luxury|interior|total)\s+)*{noun}\b",
+        rf"\b{noun}\b(?:\s+(?:was|were|is|completed|finished|done|in|during|of|and|&|addition|expansion|extensive)){{0,6}}\s+{year}\b",
+        rf"\b{noun}\s*\(\s*{year}\s*\)",
+        rf"\bin\s+{year}\s*,?\s+(?:the\s+)?(?:home|house|property|residence|estate)\s+was\s+(?:(?:fully|completely|extensively|thoroughly|beautifully)\s+)?{verb}\b",
+    ]
+    texts = [str(h.get("desc") or ""), str(h.get("yearBuiltDesc") or "")]
+    for t in texts:
+        for pattern in patterns:
+            for m in re.finditer(pattern, t, re.I):
+                y = int(m.group(1))
+                tail = t[m.end():m.end() + 40].lower()
+                if re.match(r"\s+(?:[a-z-]+\s+)?(?:home|house|residence|estate|property|contemporary|mansion|villa)\b", tail) and not re.search(r"\b(?:in|during|throughout)\s*$", t[m.start():m.start(1)].lower()):
+                    continue
+                if not 1900 <= y <= current:
+                    continue
+                before = t[max(0, m.start() - 25):m.start()].lower()
+                after = t[m.end():m.end() + 30].lower()
+                if re.search(r"\b(?:not|never|will be|to be|planned|needs?)\s*$", before):
+                    continue
+                # "2016 renovation" is valid; avoid treating a later award as a renovation.
+                if re.match(r"\s+(?:award|listing|price)", after):
+                    continue
+                try:
+                    built = int(h.get("year"))
+                except (TypeError, ValueError):
+                    built = None
+                if built and y < built:
+                    continue
+                years.append(y)
+    return max(years) if years else None
+
+
+def track_remodels(homes):
+    saved = {}
+    if os.path.exists(REMODEL_PATH):
+        with open(REMODEL_PATH) as f:
+            saved = json.load(f)
+    changed = False
+    for h in homes:
+        k = home_key(h)
+        detected = detect_remodel_year(h)
+        previous = saved.get(k) or {}
+        prior = previous.get("remodelYear") if isinstance(previous, dict) else previous
+        chosen = detected or prior
+        if detected and prior:
+            chosen = max(int(detected), int(prior))
+        if detected and chosen != prior:
+            saved[k] = {"address": h.get("address"), "remodelYear": chosen, "source": "listing description"}
+            changed = True
+        h["remodelYear"] = chosen or None
+    if changed:
+        tmp = REMODEL_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(saved, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, REMODEL_PATH)
+
+
+def attach_renderings(homes):
+    saved = {}
+    if os.path.exists(RENDERINGS_PATH):
+        with open(RENDERINGS_PATH) as f:
+            saved = json.load(f)
+    for h in homes:
+        records = saved.get(h["id"]) or {}
+        flags = []
+        for i, url in enumerate(h.get("photos") or []):
+            filename = url.rsplit("/", 1)[-1]
+            stem = os.path.splitext(filename)[0]
+            flag = records.get(stem, records.get(filename, False))
+            if isinstance(flag, dict):
+                flag = flag.get("rendering", False)
+            flags.append(bool(flag))
+        h["renderings"] = flags
+
+
 def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_repo_mb, quality, values_path="/workspace/home_values.json"):
     snap = json.load(open(snapshot))
     values_doc = load_values(values_path, snapshot)
@@ -476,6 +575,8 @@ def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_re
 
     as_of = snap.get("asOf") or date.today().isoformat()
     track_first_seen(homes, out)
+    track_remodels(homes)
+    attach_renderings(homes)
     data = {
         "asOf": as_of,
         "updated": pretty_date(as_of),
@@ -964,6 +1065,58 @@ TEMPLATE = r"""<!DOCTYPE html>
     body .view-toggle { width:48px; height:48px; padding:0; justify-content:center; border-radius:50%; }
     .view-toggle svg { width:21px; height:21px; }
   }
+
+  .photo, .photo *, .photo button { touch-action:pan-y; }
+  .photo { -webkit-touch-callout:none; }
+  .detail .metrics.stats { margin:0; gap:6px 12px; padding:0 0 18px; border-bottom:1px solid var(--line); }
+  .rating-pill svg, .rating-big svg { color:currentColor; fill:currentColor; }
+  .rendering-label {
+    position:absolute; left:10px; bottom:10px; z-index:4; pointer-events:none;
+    padding:3px 8px; border-radius:999px; background:rgba(24,24,27,.82); color:#fff;
+    font-size:11px; font-weight:600; line-height:1.4;
+  }
+
+  .votes { display:inline-flex; align-items:center; gap:4px; pointer-events:auto; flex:none; }
+  .vote-btn {
+    width:32px; height:32px; padding:0; border:0; border-radius:50%;
+    display:inline-grid; place-items:center; cursor:pointer;
+    background:rgba(255,255,255,.94); color:#333;
+    box-shadow:0 2px 6px rgba(0,0,0,.18); touch-action:manipulation;
+  }
+  .vote-btn svg { width:16px; height:16px; }
+  .vote-btn.active.up { background:#17693a; color:#fff; }
+  .vote-btn.active.down { background:#a1261b; color:#fff; }
+  .tuning-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
+  .tuning-actions button:disabled { opacity:.4; cursor:default; }
+  .weight-change { color:var(--muted); font-weight:400; }
+  #voteExport { width:100%; min-height:100px; margin-top:10px; font:12px monospace; }
+  #feedback {
+    position:fixed; z-index:2700; left:50%; bottom:0; transform:translateX(-50%);
+    width:min(560px,100%); max-height:65dvh; overflow-y:auto;
+    background:#fff; border-radius:20px 20px 0 0;
+    padding:12px 16px calc(16px + env(safe-area-inset-bottom));
+    box-shadow:0 -6px 28px rgba(0,0,0,.2);
+  }
+  .feedback-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
+  .feedback-title { display:flex; align-items:center; gap:8px; min-width:0; font-size:14px; font-weight:600; }
+  .feedback-title svg { width:17px; height:17px; }
+  .feedback-title > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .feedback-close { width:34px; height:34px; flex:none; display:grid; place-items:center; border:0; border-radius:50%; background:#f3f3f3; cursor:pointer; }
+  .feedback-chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+  .feedback-chip { border:1px solid var(--border); border-radius:999px; padding:7px 11px; background:#fff; font-size:13px; cursor:pointer; }
+  .feedback-chip[aria-pressed="true"] { background:#222; color:#fff; border-color:#222; }
+  #feedbackOther { width:100%; height:40px; padding:0 12px; border:1px solid var(--border); border-radius:10px; font-size:16px; }
+
+  .quick-like { width:36px; padding:0; justify-content:center; }
+  .quick-like svg { width:16px; height:16px; }
+  .quick-like.active { background:#17693a; border-color:#17693a; }
+  .quick-new { font-size:11px; font-weight:700; letter-spacing:.03em; }
+  .quick-new.active { background:#1d4ed8; border-color:#1d4ed8; }
+  @media(max-width:820px) { .quick-like { width:32px; padding:0; } }
+ 
+  .footer-info { display:flex; justify-content:center; gap:8px; margin-top:22px; }
+  .footer-info .info-btn { border-color:transparent; background:transparent; color:#777; }
+  .footer-info + .map-attrib { margin-top:4px; text-align:center; }
 </style>
 </head>
 <body>
@@ -983,10 +1136,9 @@ TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </div>
   <div class="filters" aria-label="Filters">
-    <div class="filter-group" id="source" role="group" aria-label="Source">
-      <button class="chip active" data-v="all" aria-pressed="true" type="button">All</button>
-      <button class="chip" data-v="aln" aria-pressed="false" type="button" aria-label="Austin Luxury Network" title="Austin Luxury Network">ALN</button>
-      <button class="chip" data-v="mls" aria-pressed="false" type="button" aria-label="Unlock MLS" title="Unlock MLS">MLS</button>
+    <div class="filter-group quick-filters" role="group" aria-label="Quick filters">
+      <button class="chip quick-like" id="likedFilter" type="button" aria-pressed="false" aria-label="Liked homes" title="Liked homes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v11H3V10z"/><path d="M7 10l5-8a2 2 0 0 1 2 2.4L13 9h6a2 2 0 0 1 2 2.4l-2 8A2 2 0 0 1 17 21H7"/></svg></button>
+      <button class="chip quick-new" id="newFilter" type="button" aria-pressed="false" aria-label="New unviewed homes" title="New unviewed homes">NEW</button>
     </div>
     <label class="sort" title="Sort homes">
       <select id="sort" aria-label="Sort homes" title="Sort homes">
@@ -1011,13 +1163,15 @@ TEMPLATE = r"""<!DOCTYPE html>
       </div>
       <div class="results-actions">
         <button class="info-btn" id="restoreAllBtn" type="button" aria-label="Restore all" title="Restore all" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg></button>
+      </div>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="footer-info">
         <button class="info-btn" id="valueInfoBtn" type="button" aria-label="How value estimates work" title="How value estimates work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 3 3 5-7"/><circle cx="20" cy="6" r=".5"/></svg></button>
         <button class="info-btn" id="ratingInfoBtn" type="button" aria-label="How rating works" title="How rating works">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
         </button>
-      </div>
     </div>
-    <div class="grid" id="grid"></div>
     <p class="map-attrib">&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors.</p>
     <div class="empty" id="empty" hidden><h2>No homes found</h2><p id="emptyMsg">Try another address or show homes from both sources.</p><button class="secondary icon-reset" id="reset" type="button" aria-label="Clear filters" title="Clear filters"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18l-7 8v6l-4 2v-8z"/><path d="m17 16 4 4m0-4-4 4"/></svg></button></div>
   </section>
@@ -1039,6 +1193,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   </aside>
 </main>
 <button class="view-toggle" id="viewToggle" type="button" aria-pressed="false"></button>
+<div id="feedback" role="dialog" aria-label="Reasons for your vote" hidden></div>
 <div class="toast" id="toast" hidden role="status" aria-live="polite">
   <span id="toastText"></span>
   <button id="toastUndo" type="button" aria-label="Undo" title="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg></button>
@@ -1054,6 +1209,11 @@ TEMPLATE = r"""<!DOCTYPE html>
     </div>
     <p>Each home is scored out of 100 across 9 weighted criteria using listing facts, TCAD records, and a visual review of the photos. Unknown facts receive a modest partial score rather than zero.</p>
     <div class="weight-list" id="weightList"></div>
+    <div class="tuning-actions">
+      <button type="button" class="info-btn" id="copyVotes" aria-label="Copy votes" title="Copy votes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg></button>
+      <button type="button" class="info-btn" id="resetVotes" aria-label="Reset votes and ratings" title="Reset votes and ratings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg></button>
+    </div>
+    <textarea id="voteExport" aria-label="Votes export" readonly hidden></textarea>
   </div>
 </div>
 <div class="overlay" id="valueOverlay" hidden>
@@ -1087,7 +1247,7 @@ const ICONS = {
   taxRate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 15.5 7-7"/><circle cx="9" cy="9" r=".8"/><circle cx="15" cy="15" r=".8"/></svg>',
   annualTax: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14v18l-3-2-4 2-4-2-3 2V3Zm8.5 4.5H10a1.5 1.5 0 0 0 0 3h4a1.5 1.5 0 0 1 0 3h-4.5M12 6v9M9 17h6"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
-  bed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 18V8m0 5h20v5M2 13V9a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v4m0-2h7a4 4 0 0 1 4 4v2"/></svg>',
+  bed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20v-8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8"/><path d="M4 10V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4"/><path d="M5.5 10V8.5A1.5 1.5 0 0 1 7 7h3a1 1 0 0 1 1 1v2M13 10V8a1 1 0 0 1 1-1h3a1.5 1.5 0 0 1 1.5 1.5V10M2 16h20"/></svg>',
   bath: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16v3a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-3Zm2 0V6a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v1M7 20l-1 2m11-2 1 2"/></svg>',
   sqft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 3.5a1.5 1.5 0 0 1 2.1 0l2.9 2.9a1.5 1.5 0 0 1 0 2.1L9.3 20.7a1.5 1.5 0 0 1-2.1 0l-4-4a1.5 1.5 0 0 1 0-2.1Z"/><path d="m7 11.5 2.5 2.5m1-6 2.5 2.5m1-6 2.5 2.5"/></svg>',
   acres: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-7m0 0-5-2 5-10 5 10-5 2Zm-7 7h14"/></svg>',
@@ -1112,6 +1272,11 @@ const ICONS = {
   layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8z"/><path d="m2 12 10 5 10-5M2 16l10 5 10-5"/></svg>',
   unknown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/></svg>',
   sold: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>',
+  remodel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13.5 12.5-8 8a1.8 1.8 0 0 1-2.5-2.5l8-8"/><path d="m8 5 3-3 10 10-3 3-5-5-2 2-3-3 2-2z"/></svg>',
+  office: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12h18M11 12v2h2v-2"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v11H3V10z"/><path d="M7 10l5-8a2 2 0 0 1 2 2.4L13 9h6a2 2 0 0 1 2 2.4l-2 8A2 2 0 0 1 17 21H7"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 14V3h4v11z"/><path d="M17 14l-5 8a2 2 0 0 1-2-2.4L11 15H5a2 2 0 0 1-2-2.4l2-8A2 2 0 0 1 7 3h10"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>',
   ext: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
 };
 
@@ -1127,7 +1292,7 @@ function saveHidden(set) {
 }
 
 const state = {
-  source: 'all', q: '', sort: 'rating',
+  source: 'all', likedOnly: false, newOnly: false, q: '', sort: 'rating',
   selected: null, school: null, hovered: null,
   mapOpen: false, detailOpen: false, detailId: null, detailSchoolsOn: true,
   schoolsOn: true, groups: { 'Alpha School': true, "St. Andrew's": true, "St. Michael's": true },
@@ -1137,34 +1302,83 @@ const state = {
 };
 const mobile = window.matchMedia('(max-width:820px)');
 
-// Bounded LRU decoded Image cache so swiping is instantaneous with zero flash
+// Bounded LRU image cache. Displayed image changes only when the latest requested photo is ready.
 const decodedCache = new Map();
 const MAX_CACHE = 80;
-function preloadPhoto(url) {
-  if (!url) return;
+function preloadPhoto(url, priority) {
+  if (!url) return null;
   if (decodedCache.has(url)) {
     const v = decodedCache.get(url);
     decodedCache.delete(url);
     decodedCache.set(url, v);
-    return;
+    if (priority && 'fetchPriority' in v) v.fetchPriority = priority;
+    return v;
   }
   const img = new Image();
   img.decoding = 'async';
+  if (priority && 'fetchPriority' in img) img.fetchPriority = priority;
   img.src = url;
-  if (img.decode) img.decode().catch(() => {});
   decodedCache.set(url, img);
+  if (img.decode) img.decode().catch(() => {});
   if (decodedCache.size > MAX_CACHE) {
     const oldest = decodedCache.keys().next().value;
     decodedCache.delete(oldest);
   }
+  return img;
 }
 function preloadAround(h, idx) {
   const arr = h && h.photos;
   if (!arr || arr.length <= 1) return;
   const n = arr.length;
-  preloadPhoto(arr[(idx + 1) % n]);
-  preloadPhoto(arr[(idx - 1 + n) % n]);
-  if (n > 2) preloadPhoto(arr[(idx + 2) % n]);
+  for (const offset of [1, 2, 3, -1]) {
+    if (offset === -1 || offset < n) preloadPhoto(arr[(idx + offset + n) % n]);
+  }
+}
+
+const galleryRequests = new WeakMap();
+function renderingLabel(h, idx) {
+  return h.renderings && h.renderings[idx]
+    ? '<span class="rendering-label"' + labels('Architectural rendering, not a real photo') + '>Rendering</span>'
+    : '';
+}
+function updateRenderingLabel(photo, h, idx) {
+  if (!photo) return;
+  let label = photo.querySelector('.rendering-label');
+  const rendering = !!(h.renderings && h.renderings[idx]);
+  if (!rendering) {
+    if (label) label.remove();
+  } else if (!label) {
+    photo.insertAdjacentHTML('beforeend', renderingLabel(h, idx));
+  }
+}
+function showGalleryImage(img, url) {
+  if (!img || !url) return;
+  const request = {};
+  galleryRequests.set(img, request);
+  const apply = () => {
+    if (galleryRequests.get(img) !== request) return;
+    img.loading = 'eager';
+    if (img.getAttribute('src') !== url) img.src = url;
+    img.removeAttribute('aria-busy');
+  };
+  const loader = preloadPhoto(url, 'high');
+  if (loader.complete && loader.naturalWidth > 0) {
+    apply();
+    return;
+  }
+  img.setAttribute('aria-busy', 'true');
+  const cleanup = () => {
+    loader.removeEventListener('load', done);
+    loader.removeEventListener('error', failed);
+  };
+  const done = () => { cleanup(); apply(); };
+  const failed = () => {
+    cleanup();
+    if (decodedCache.get(url) === loader) decodedCache.delete(url);
+    apply();
+  };
+  loader.addEventListener('load', done);
+  loader.addEventListener('error', failed);
 }
 
 function esc(s) {
@@ -1225,12 +1439,28 @@ function hiddenCount() { return DATA.homes.filter(isHidden).length; }
 
 function metricsHtml(h, compact) {
   const items = [];
-  if (h.beds != null) items.push('<span class="metric" title="' + h.beds + ' bedrooms" aria-label="' + h.beds + ' bedrooms">' + ICONS.bed + esc(h.beds) + '</span>');
-  if (h.baths != null) items.push('<span class="metric" title="' + h.baths + ' bathrooms" aria-label="' + h.baths + ' bathrooms">' + ICONS.bath + esc(h.baths) + '</span>');
-  if (h.sqft) items.push('<span class="metric metric-sqft"><span class="sqft-base" title="' + Number(h.sqft).toLocaleString() + ' square feet" aria-label="' + Number(h.sqft).toLocaleString() + ' square feet">' + ICONS.sqft + esc(Number(h.sqft).toLocaleString()) + '</span>' + ppsfHtml(h) + '</span>');
-  if (h.acres) items.push('<span class="metric" title="' + esc(h.acres) + ' acres" aria-label="' + esc(h.acres) + ' acres">' + ICONS.acres + esc(h.acres) + ' ac</span>');
-  if (!compact && h.garage != null) items.push('<span class="metric" title="' + h.garage + '-car garage" aria-label="' + h.garage + ' car garage">' + ICONS.garage + esc(h.garage) + '</span>');
-  return '<div class="metrics">' + items.join('') + '</div>';
+  const detail = compact === 'detail';
+  const add = (icon, value, label) => items.push('<span class="metric" role="img"' + labels(label) + '>' + ICONS[icon] + (value === '' ? '' : esc(value)) + '</span>');
+  if (h.beds != null) add('bed', h.beds, h.beds + ' bedrooms');
+  if (h.baths != null) add('bath', h.baths, h.baths + ' bathrooms' + (detail && h.bathNote ? ' (' + h.bathNote + ')' : ''));
+  if (h.sqft) items.push('<span class="metric metric-sqft"><span class="sqft-base"' + a11y(Number(h.sqft).toLocaleString() + ' square feet' + (h.sqftSource ? ' (from ' + h.sqftSource + ')' : '')) + '>' + ICONS.sqft + esc(Number(h.sqft).toLocaleString()) + '</span>' + ppsfHtml(h) + '</span>');
+  if (h.acres) add('acres', h.acres + ' ac', h.acres + ' acres');
+  if (detail || !h.remodelYear) {
+    if (h.year) add('year', h.year, 'Year built: ' + h.year);
+  }
+  if (h.remodelYear) add('remodel', h.remodelYear, 'Remodeled: ' + h.remodelYear + (h.year ? ' (built ' + h.year + ')' : ''));
+  if (detail) {
+    if (h.garage != null) add('garage', h.garage, h.garage + '-car garage');
+    if (h.pool) add('pool', '', 'Pool');
+    if (h.view) add('view', '', 'View');
+    if (h.waterfront) add('water', '', 'Waterfront');
+    if (h.dom != null) add('dom', h.dom, h.dom + ' days on market');
+    const office = (h.ratingBreakdown || []).find(b => b.key === 'office');
+    if (h.office || (office && !office.unknown && office.score > 0 && !/\bno office\b|\bwithout.*office\b/i.test(office.note || ''))) {
+      add('office', '', office && office.note ? 'Office: ' + office.note : 'Office');
+    }
+  }
+  return '<div class="metrics' + (detail ? ' stats' : '') + '">' + items.join('') + '</div>';
 }
 
 function moneyM(n) {
@@ -1274,8 +1504,8 @@ function visible() {
   const rows = DATA.homes.filter(h => {
     const hid = isHidden(h);
     if (state.showHidden ? !hid : hid) return false;
-    if (state.source === 'aln' && !h.sources.includes('Austin Luxury Network')) return false;
-    if (state.source === 'mls' && !h.sources.includes('Unlock MLS')) return false;
+    if (state.likedOnly && !(votes[homeKey(h)] && votes[homeKey(h)].vote === 1)) return false;
+    if (state.newOnly && !isNew(h)) return false;
     if (q && !(h.address + ' ' + (h.city || '') + ' ' + (h.zip || '')).toLowerCase().includes(q)) return false;
     return true;
   });
@@ -1303,10 +1533,12 @@ function setCardPhoto(cardEl, h, newIdx) {
   if (!n) return;
   const idx = ((newIdx % n) + n) % n;
   state.photoIdx[h.id] = idx;
-  const img = cardEl.querySelector('.photo img');
-  if (img) img.src = h.photos[idx];
+  const photo = cardEl.querySelector('.photo');
+  const img = photo && photo.querySelector('img');
   const cnt = cardEl.querySelector('.photo-counter');
   if (cnt) cnt.textContent = (idx + 1) + ' / ' + n;
+  updateRenderingLabel(photo, h, idx);
+  showGalleryImage(img, h.photos[idx]);
   preloadAround(h, idx);
 }
 
@@ -1326,12 +1558,12 @@ function cardHtml(h, i) {
       + '<button class="photo-nav next" type="button" data-action="next" data-id="' + esc(h.id) + '" aria-label="Next photo">' + ICONS.next + '</button>'
       + '<span class="photo-counter">' + (idx + 1) + ' / ' + photos.length + '</span>'
     : '';
-  const srcTags = '<div class="source-badges">' + h.sources.map(s => '<span class="src-tag">' + (s === 'Austin Luxury Network' ? 'ALN' : 'MLS') + '</span>').join('') + '</div>';
   return '<article class="card' + (state.selected === h.id ? ' sel' : '') + '" data-id="' + esc(h.id) + '" tabindex="0">' +
     '<div class="photo" data-photo-id="' + esc(h.id) + '">' +
       (src ? '<img src="' + esc(src) + '" alt="' + esc(h.address) + '" draggable="false" loading="' + (i < 4 ? 'eager' : 'lazy') + '" decoding="async">' : ('<div class="photo-empty">' + namedIcon('home', 'No photo') + '</div>')) +
-      '<div class="badges-tl">' + ratingBadge + newBadge + '</div>' +
-      actionBtn + navBtns + srcTags +
+      '<div class="badges-tl">' + ratingBadge + voteHtml(h) + newBadge + '</div>' +
+      renderingLabel(h, idx) +
+      actionBtn + navBtns +
     '</div>' +
     '<div class="card-body">' +
       '<div class="card-main">' +
@@ -1344,127 +1576,153 @@ function cardHtml(h, i) {
   '</article>';
 }
 
-// Attach instant zero-animation touch swipe and side taps to any .photo element
+// Handle touch taps on release so every tap registers without waiting for a synthesized click.
 function attachSwipe(photoEl, getHome, onSwitch) {
-  let gesture = null;
   const controls = 'button, a, input, select, textarea, [role="button"]';
+  const isFeed = !photoEl.classList.contains('detail-photo');
   function isControl(target) {
     const c = target && target.closest ? target.closest(controls) : null;
     return !!c && photoEl.contains(c);
   }
-  let sx = 0, sy = 0, dx = 0, locked = null, swiped = false, touchActive = false;
+  let touch = null, mouse = null;
+  let ignoreClickUntil = 0;
+
+  function direction(x) {
+    const rect = photoEl.getBoundingClientRect();
+    if (!rect.width) return 0;
+    const pos = (x - rect.left) / rect.width;
+    const side = isFeed ? 0.40 : 0.33;
+    return pos < side ? -1 : pos >= 1 - side ? 1 : 0;
+  }
+  function swipe(delta) {
+    onSwitch(delta);
+  }
+
   photoEl.addEventListener('touchstart', e => {
-    if (e.touches.length !== 1) {
-      if (gesture) gesture.moved = true;
-      locked = null;
+    if (isControl(e.target)) { touch = null; return; }
+    const t = e.changedTouches[0];
+    if (e.touches.length > 1) {
+      // A second finger cancels pinch gestures; neither finger should become a tap.
+      if (touch) touch.cancelled = true;
       return;
     }
-    sx = 0; sy = 0; dx = 0; locked = null; swiped = false;
-    if (e.target.closest('button')) {
-      touchActive = false;
-      return;
-    }
-    touchActive = true;
+    touch = { id:t.identifier, x:t.clientX, y:t.clientY, dx:0, dy:0, max:0, swiped:false, cancelled:false };
+    ignoreClickUntil = 0;
     const h = getHome();
-    if (!h || !h.photos || h.photos.length <= 1) return;
-    const t = e.touches[0];
-    sx = t.clientX; sy = t.clientY; dx = 0; locked = null; swiped = false;
-    preloadAround(h, getIdx(h.id));
-  }, { passive: true });
+    if (h) preloadAround(h, getIdx(h.id));
+  }, { passive:true });
 
   photoEl.addEventListener('touchmove', e => {
-    if (!touchActive || e.touches.length !== 1 || swiped) return;
-    const h = getHome();
-    if (!h || !h.photos || h.photos.length <= 1) return;
-    const t = e.touches[0];
-    dx = t.clientX - sx;
-    const dy = t.clientY - sy;
-    if (locked === null && Math.hypot(dx, dy) > 8) {
-      locked = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'x' : 'y';
-    }
-    if (locked === 'x') {
-      e.preventDefault();
-      if (Math.abs(dx) >= 28) {
-        swiped = true;
-        state.suppressClickUntil = Date.now() + 450;
-        onSwitch(dx < 0 ? 1 : -1);
+    if (!touch || touch.cancelled) return;
+    const t = Array.from(e.changedTouches).find(t => t.identifier === touch.id);
+    if (!t) return;
+    touch.dx = t.clientX - touch.x;
+    touch.dy = t.clientY - touch.y;
+    touch.max = Math.max(touch.max, Math.hypot(touch.dx, touch.dy));
+    if (!touch.swiped && Math.abs(touch.dx) > 10 && Math.abs(touch.dx) > Math.abs(touch.dy) * 1.15) {
+      if (e.cancelable) e.preventDefault();
+      if (Math.abs(touch.dx) >= 28) {
+        touch.swiped = true;
+        swipe(touch.dx < 0 ? 1 : -1);
       }
     }
-  }, { passive: false });
+  }, { passive:false });
 
   photoEl.addEventListener('touchend', e => {
-    if (!touchActive) return;
-    const t = e.changedTouches && e.changedTouches[0];
-    if (t && gesture && Math.hypot(t.clientX - gesture.x, t.clientY - gesture.y) > 10) gesture.moved = true;
-    if (locked === 'x' && !swiped && Math.abs(dx) >= 22) {
-      swiped = true;
-      state.suppressClickUntil = Date.now() + 450;
-      onSwitch(dx < 0 ? 1 : -1);
-    }
-    if (gesture && (swiped || locked !== null)) gesture.moved = true;
-    locked = null;
-    touchActive = false;
-  }, { passive: true });
+    if (!touch) return;
+    const t = Array.from(e.changedTouches).find(t => t.identifier === touch.id);
+    if (!t) return;
+    const g = touch;
+    touch = null;
+    g.dx = t.clientX - g.x;
+    g.dy = t.clientY - g.y;
+    g.max = Math.max(g.max, Math.hypot(g.dx, g.dy));
 
-  photoEl.addEventListener('touchcancel', () => {
-    if (gesture) gesture.moved = true;
-    locked = null;
-    touchActive = false;
-  }, { passive: true });
+    const consume = () => {
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+      ignoreClickUntil = Date.now() + 800;
+    };
 
-  // Track touch and mouse movements so scrolling and dragging never count as taps.
-  photoEl.addEventListener('pointerdown', e => {
-    if (!e.isPrimary) {
-      if (gesture) gesture.moved = true;
+    if (g.cancelled) { consume(); return; }
+    if (g.swiped) { consume(); return; }
+
+    const h = getHome();
+    if (!h) return;
+    if (Math.abs(g.dx) >= 22 && Math.abs(g.dx) > Math.abs(g.dy) * 1.15) {
+      consume();
+      swipe(g.dx < 0 ? 1 : -1);
       return;
     }
-    gesture = { id:e.pointerId, x:e.clientX, y:e.clientY, moved:false };
+    if (g.max <= 20) {
+      const dir = direction(g.x);
+      const multi = h.photos && h.photos.length > 1;
+      if (multi && dir) {
+        consume();
+        onSwitch(dir);
+      } else if (isFeed) {
+        consume();
+        launchDetail(h.id);
+      } else {
+        consume();
+      }
+      return;
+    }
+    // A vertical or otherwise larger movement is never a tap.
+    ignoreClickUntil = Date.now() + 500;
+  }, { passive:false });
+
+  photoEl.addEventListener('touchcancel', () => {
+    touch = null;
+    ignoreClickUntil = Date.now() + 500;
   });
-  function checkMove(e) {
-    if (!gesture) return;
-    if (e.pointerId !== gesture.id) return;
-    if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > 10) gesture.moved = true;
-  }
-  photoEl.addEventListener('pointermove', checkMove);
-  photoEl.addEventListener('pointerup', checkMove);
-  photoEl.addEventListener('pointercancel', () => { if (gesture) gesture.moved = true; });
-  photoEl.addEventListener('pointerleave', e => {
-    if (gesture && e.pointerType === 'mouse' && e.buttons) gesture.moved = true;
+
+  photoEl.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch') return;
+    ignoreClickUntil = 0;
+    mouse = { x:e.clientX, y:e.clientY, moved:false };
+  });
+  photoEl.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'touch' && mouse && Math.hypot(e.clientX - mouse.x, e.clientY - mouse.y) > 10) mouse.moved = true;
   });
 
   photoEl.addEventListener('click', e => {
-    // Buttons (hide, restore, arrows) handle their own clicks exactly once.
-    if (isControl(e.target)) { gesture = null; return; }
-    const g = gesture;
-    gesture = null;
-    if ((g && g.moved) || Date.now() < state.suppressClickUntil) {
+    if (isControl(e.target)) return;
+    if (Date.now() < ignoreClickUntil || e.pointerType === 'touch') {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const g = mouse;
+    mouse = null;
+    if (g && g.moved) {
       e.preventDefault();
       e.stopPropagation();
       return;
     }
     const h = getHome();
-    if (!h || !h.photos || h.photos.length <= 1) return; // single photo: open the listing
-    const rect = photoEl.getBoundingClientRect();
-    if (!rect.width) return;
-    const pos = (e.clientX - rect.left) / rect.width;
-    if (pos < 0.33 || pos >= 0.67) {
+    if (!h || !h.photos || h.photos.length <= 1) return;
+    const dir = direction(e.clientX);
+    if (dir) {
       e.preventDefault();
       e.stopPropagation();
-      onSwitch(pos < 0.33 ? -1 : 1);
+      onSwitch(dir);
     }
+  });
+  photoEl.addEventListener('dblclick', e => {
+    if (!isControl(e.target)) e.preventDefault();
   });
 }
 
-// IntersectionObserver preloads 2nd & last photo of cards near viewport
+// Keep preload observation active so returning to a card warms the photos again.
 const cardObserver = ('IntersectionObserver' in window) ? new IntersectionObserver(entries => {
   entries.forEach(en => {
     if (!en.isIntersecting) return;
     const id = en.target.dataset.id;
     const h = DATA.homes.find(x => x.id === id);
     if (h) preloadAround(h, getIdx(id));
-    cardObserver.unobserve(en.target);
   });
-}, { rootMargin: '200px 0px' }) : null;
+}, { rootMargin: '250px 0px' }) : null;
 
 // Hide / Restore + Undo Toast
 let toastTimer = null, lastHiddenHome = null;
@@ -1735,21 +1993,6 @@ function detailHtml(h) {
     ? '<button class="detail-hide-btn" id="detailHideBtn" type="button"' + labels('Restore home') + '>' + ICONS.restore + '</button>'
     : '<button class="detail-hide-btn" id="detailHideBtn" type="button"' + labels('Hide home') + '>' + ICONS.hide + '</button>';
 
-  const tags = [];
-  const feature = (icon, label) => '<span class="ftag" role="img" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + ICONS[icon] + '</span>';
-  if (h.pool) tags.push(feature('pool', 'Pool'));
-  if (h.view) tags.push(feature('view', 'View'));
-  if (h.waterfront) tags.push(feature('water', 'Waterfront'));
-
-  const stats = [
-    h.beds != null && [ICONS.bed, h.beds, 'Bedrooms', h.beds + ' bedrooms'],
-    h.baths != null && [ICONS.bath, h.baths, 'Bathrooms', h.baths + ' bathrooms' + (h.bathNote ? ' (' + h.bathNote + ')' : '')],
-    h.sqft && [ICONS.sqft, Number(h.sqft).toLocaleString(), 'Living area', Number(h.sqft).toLocaleString() + ' square feet' + (h.sqftSource ? ' (from ' + h.sqftSource + ')' : '')],
-    h.acres && [ICONS.acres, h.acres + ' ac', 'Lot size', 'Lot size: ' + h.acres + ' acres'],
-    h.garage != null && [ICONS.garage, h.garage, 'Garage', h.garage + '-car garage'],
-    h.year && [ICONS.year, h.year, 'Year built', 'Year built: ' + h.year],
-  ].filter(Boolean);
-
   // Rating breakdown
   let ratingSection = '';
   if (h.rating != null && h.ratingBreakdown && h.ratingBreakdown.length) {
@@ -1825,7 +2068,8 @@ function detailHtml(h) {
   return '<div class="detail-bar"><button class="circle-close" id="closeDetail" type="button" aria-label="Close details">' + ICONS.close + '</button>' + hideBtnHtml + '</div>' +
     '<div class="photo detail-photo" id="detailPhoto">' +
       (src ? '<img id="detailImg" src="' + esc(src) + '" alt="' + esc(h.address) + '" draggable="false">' : ('<div class="photo-empty">' + namedIcon('home', 'No photo') + '</div>')) +
-      '<div class="badges-tl">' + (h.rating != null ? '<span class="rating-pill">' + ICONS.star + h.rating + '</span>' : '') + '</div>' +
+      '<div class="badges-tl">' + (h.rating != null ? '<span class="rating-pill">' + ICONS.star + h.rating + '</span>' : '') + voteHtml(h) + '</div>' +
+      renderingLabel(h, idx) +
       navBtns +
       '<div class="source-badges">' + h.sources.map(s => '<span class="src-tag" title="' + esc(s) + '">' + esc(shortSource(s)) + '</span>').join('') + '</div>' +
     '</div>' +
@@ -1836,12 +2080,9 @@ function detailHtml(h) {
         '<div><div>' + (isGuess(h)
           ? '<span class="detail-price" role="group"' + labels('Asking price upon request. The price shown is the comps-based estimate.') + '>~' + esc(moneyM(h.value.estimated)) + '</span>'
           : '<span class="detail-price">' + esc(h.priceLabel || money(h.price)) + '</span>') + '</div>' +
-        (h.dom != null ? '<div class="detail-dom"' + a11y(h.dom + ' days on market') + '>' + ICONS.dom + esc(h.dom) + '</div>' : '') + '</div>' +
-        (tags.length ? '<div class="detail-tags">' + tags.join('') + '</div>' : '') +
+        '</div>' +
       '</div>' +
-            '<div class="stats">' + stats.map(([ic, val, lbl, full]) => lbl === 'Living area'
-        ? '<div class="stat stat-sqft">' + '<span class="sqft-base"' + a11y(full || ('Living area: ' + val)) + '>' + ic + '<span class="stat-v">' + esc(val) + '</span></span>' + ppsfHtml(h) + '</div>'
-        : '<div class="stat"' + a11y(full || (lbl + ': ' + val)) + '>' + ic + '<span class="stat-v">' + esc(val) + '</span></div>').join('') + '</div>' +
+      metricsHtml(h, 'detail') +
       (h.desc ? sectionHead('about', 'About this home') + '<p class="description">' + esc(h.desc) + '</p>' : '') +
       ratingSection +
       taxSection +
@@ -1872,10 +2113,10 @@ function openDetail(id) {
     const next = (((getIdx(h.id) + delta) % n) + n) % n;
     state.photoIdx[h.id] = next;
     const img = $('detailImg');
-    if (img) img.src = h.photos[next];
     const cnt = $('dCounter');
     if (cnt) cnt.textContent = (next + 1) + ' / ' + n;
-    // Also keep main feed card in sync
+    updateRenderingLabel($('detailPhoto'), h, next);
+    showGalleryImage(img, h.photos[next]);
     const card = document.querySelector('.card[data-id="' + CSS.escape(h.id) + '"]');
     if (card) setCardPhoto(card, h, next);
     preloadAround(h, next);
@@ -1894,6 +2135,7 @@ function openDetail(id) {
 }
 function closeDetail() {
   if (!state.detailOpen) return;
+  if (state.newOnly) setTimeout(() => { if (state.newOnly) render(false); }, 0);
   destroyDetailMap();
   state.detailOpen = false;
   state.detailId = null;
@@ -1960,15 +2202,20 @@ function render(refit) {
   $('sort').title = 'Sort homes: ' + $('sort').selectedOptions[0].textContent;
   document.querySelector('.sort').title = $('sort').title;
   $('clearSearch').hidden = !state.q;
+  for (const [id,on] of [['likedFilter',state.likedOnly],['newFilter',state.newOnly]]) {
+    $(id).classList.toggle('active',on);
+    $(id).setAttribute('aria-pressed',String(on));
+  }
   document.querySelectorAll('#source button').forEach(b => {
     const on = b.dataset.v === state.source;
     b.classList.toggle('active', on);
     b.setAttribute('aria-pressed', String(on));
   });
 
+  if (cardObserver) cardObserver.disconnect();
   $('grid').innerHTML = rows.map(cardHtml).join('');
   $('empty').hidden = rows.length > 0;
-  $('emptyMsg').textContent = state.showHidden ? 'No hidden homes match your filters.' : 'Try another address or show homes from both sources.';
+  $('emptyMsg').textContent = state.showHidden ? 'No hidden homes match your filters.' : (state.likedOnly || state.newOnly ? 'No homes match these filters.' : 'Try another address.');
 
   // Attach swipe & IntersectionObserver to every rendered card
   document.querySelectorAll('#grid .card').forEach(cardEl => {
@@ -2036,7 +2283,9 @@ $('clearSearch').addEventListener('click', () => { $('q').value = ''; state.q = 
 $('sort').addEventListener('change', e => { state.sort = e.target.value; render(false); });
 document.querySelectorAll('#source button').forEach(b => b.addEventListener('click', () => { state.source = b.dataset.v; render(true); }));
 $('hiddenToggle').addEventListener('click', () => { state.showHidden = !state.showHidden; render(true); });
-$('reset').addEventListener('click', () => { state.q = ''; state.source = 'all'; state.showHidden = false; $('q').value = ''; render(true); });
+$('likedFilter').addEventListener('click', () => { state.likedOnly = !state.likedOnly; state.selected && clearPreview(); render(true); });
+$('newFilter').addEventListener('click', () => { state.likedOnly ? null : null; state.newOnly = !state.newOnly; if (state.selected) clearPreview(); render(true); });
+$('reset').addEventListener('click', () => { state.q = ''; state.source = 'all'; state.likedOnly = false; state.newOnly = false; state.showHidden = false; $('q').value = ''; render(true); });
 
 // Map-only Schools Control
 $('mapSchoolsBtn').addEventListener('click', e => {
@@ -2142,7 +2391,409 @@ new MutationObserver(records => {
   for (const rec of records) rec.addedNodes.forEach(fillControlTitles);
 }).observe(document.body, { childList: true, subtree: true });
 
+// Personal votes and on-device rating tuning
+const VOTES_STORAGE_KEY = 'austin_homes_votes_v1';
+const VOTE_REASONS = {
+  moveInReady: ['Move-in ready', 'Needs work'],
+  lotSize: ['Great yard', 'Yard'],
+  bedrooms: ['Bedrooms', 'Bedrooms'],
+  office: ['Office', 'Office'],
+  garage: ['Garage', 'Garage'],
+  hillView: ['Great view', 'View'],
+  statelyPresence: ['Great presence', 'Street presence'],
+  neighborhood: ['Neighborhood', 'Neighborhood'],
+  kidFriendly: ['Kid friendly', 'Not kid friendly'],
+  style: ['Style / design', 'Style / design'],
+  layout: ['Great layout', 'Layout'],
+  price: ['Good value', 'Price / value'],
+  condition: ['Great condition', 'Condition']
+};
+const EXTRA_FACTORS = {
+  style: {key:'style', label:'Style / design'},
+  layout: {key:'layout', label:'Layout'},
+  price: {key:'price', label:'Price / value'},
+  condition: {key:'condition', label:'Condition'}
+};
+function loadVotes() {
+  try {
+    const v = JSON.parse(localStorage.getItem(VOTES_STORAGE_KEY) || '{}');
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+    return Object.fromEntries(Object.entries(v).filter(([,x]) => x && (x.vote === 1 || x.vote === -1)).map(([k,x]) =>
+      [k, {...x, reasons:Array.isArray(x.reasons) ? x.reasons.filter(r => VOTE_REASONS[r]) : [], other:typeof x.other === 'string' ? x.other : ''}]));
+  } catch (e) { return {}; }
+}
+let votes = loadVotes();
+let tunedWeights = {};
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+
+function styleTags(h) {
+  const text = ((h.desc || '') + ' ' + (h.ratingBreakdown || []).map(b => b.note || '').join(' ')).toLowerCase();
+  const groups = {
+    traditional: /traditional|classic|timeless|limestone|french|tudor|colonial|georgian|mediterranean|tuscan|historic/,
+    modern: /modern|contemporary|minimalist|sleek|architectural/,
+    midcentury: /mid[- ]century|midcentury|retro/,
+    transitional: /transitional/,
+    rustic: /rustic|farmhouse|ranch|warm wood/,
+    custom: /custom|architect|designed by|designer|craftsmanship/
+  };
+  return Object.keys(groups).filter(k => groups[k].test(text));
+}
+const homeStyles = new Map();
+function extraFactor(h, key, voted) {
+  if (key === 'price') {
+    if (!h.value || h.value.pct == null || isGuess(h)) return .5;
+    return clamp(.5 - h.value.pct / 60, 0, 1);
+  }
+  if (key === 'condition') {
+    const b = (h.ratingBreakdown || []).find(x => x.key === 'moveInReady');
+    let value = b && b.max ? b.score / b.max : .5;
+    const recent = h.remodelYear || h.year;
+    if (recent) value = .75 * value + .25 * clamp((Number(recent) - 1950) / 76, 0, 1);
+    return clamp(value, 0, 1);
+  }
+  const text = (h.desc || '').toLowerCase();
+  if (key === 'layout') {
+    const checks = [
+      /open[- ](?:concept|plan|floor)|open floor/,
+      /single[- ](?:story|storey|level)|one[- ](?:story|level)|main[- ]level|main floor/,
+      /primary suite|primary bedroom|master suite/,
+      /guest (?:house|suite|quarters)|casita|separate living/,
+      /split|separate bedrooms|private bedrooms/,
+      /floor plan|layout|flow/
+    ];
+    let v = .35 + checks.reduce((n,re) => n + (re.test(text) ? .1 : 0), 0);
+    if ((h.beds || 0) >= 5) v += .05;
+    if ((h.baths || 0) >= 4) v += .05;
+    return clamp(v, 0, 1);
+  }
+  if (!homeStyles.has(h.id)) homeStyles.set(h.id, styleTags(h));
+  const tags = homeStyles.get(h.id);
+  let base = .4 + Math.min(3, tags.length) * .1;
+  if (/dated|unattractive|tired/.test(text)) base -= .15;
+  let affinity = 0, count = 0;
+  for (const item of (voted || [])) {
+    if (!item.v.reasons.includes('style')) continue;
+    const other = homeStyles.get(item.h.id) || styleTags(item.h);
+    const union = new Set([...tags, ...other]);
+    const overlap = tags.filter(t => other.includes(t)).length;
+    const similarity = union.size ? overlap / union.size : .5;
+    affinity += item.v.vote * (similarity - .5);
+    count++;
+  }
+  return clamp(base + (count ? affinity / count : 0), 0, 1);
+}
+function criterionFraction(h, key, voted) {
+  if (EXTRA_FACTORS[key]) return extraFactor(h, key, voted);
+  const b = (h.ratingBreakdown || []).find(x => x.key === key);
+  return b && b.max ? clamp(b.score / b.max, 0, 1) : .5;
+}
+
+for (const h of DATA.homes) {
+  h.baseRating = h.rating;
+  h.baseBreakdown = (h.ratingBreakdown || []).map(b => ({...b}));
+}
+
+function applyTuning() {
+  const criteria = DATA.criteria || [];
+  const voted = DATA.homes.filter(h => votes[homeKey(h)]).map(h => ({h, v:votes[homeKey(h)]}));
+  const activeExtras = Object.keys(EXTRA_FACTORS).filter(k => voted.some(x => x.v.reasons.includes(k)));
+  const keys = [...criteria.map(c => c.key), ...activeExtras];
+  const base = Object.fromEntries(keys.map(k => [k, (criteria.find(c => c.key === k) || {max:0}).max]));
+  tunedWeights = {...base};
+
+  if (voted.length && keys.length) {
+    // Learn from relative strengths so one highly rated home doesn't raise every weight equally.
+    const averages = {};
+    for (const k of keys) {
+      averages[k] = DATA.homes.reduce((s,h) => s + criterionFraction(h,k,voted), 0) / Math.max(1,DATA.homes.length);
+    }
+    const signal = Object.fromEntries(keys.map(k => [k,0]));
+    for (const {h,v} of voted) {
+      const chosen = [...new Set(v.reasons)].filter(k => keys.includes(k));
+      const generalShare = chosen.length ? .2 : 1;
+      for (const k of keys) {
+        if (!EXTRA_FACTORS[k]) {
+          const b = h.baseBreakdown.find(x => x.key === k);
+          if (!b || b.unknown) continue;
+          let relative = criterionFraction(h,k,voted) - averages[k];
+          signal[k] += generalShare * v.vote * relative * Math.max(.65, base[k] / 10);
+        }
+      }
+      // An explicit reason identifies what drove the decision, whether the home pleased or disappointed him.
+      for (const k of chosen) signal[k] += .8 * 1.5 / chosen.length;
+    }
+    // Negative and positive evidence are smoothed by several virtual unobserved votes.
+    const denominator = voted.length + 3;
+    const desired = keys.map(k => base[k] + 5 * signal[k] / denominator * Math.min(3, Math.sqrt(voted.length)));
+    const lower = keys.map(k => EXTRA_FACTORS[k] ? 0 : base[k] * .65);
+    const upper = keys.map(k => EXTRA_FACTORS[k] ? 10 : base[k] * 1.35);
+
+    // Bounded projection preserves a total of 100.
+    let lo = -100, hi = 100;
+    for (let i=0; i<60; i++) {
+      const mid=(lo+hi)/2;
+      const sum=desired.reduce((s,v,j)=>s+clamp(v+mid,lower[j],upper[j]),0);
+      if(sum>100) hi=mid; else lo=mid;
+    }
+    const shift=(lo+hi)/2;
+    keys.forEach((k,j)=> tunedWeights[k]=clamp(desired[j]+shift,lower[j],upper[j]));
+  }
+
+  for (const h of DATA.homes) {
+    if (!voted.length) {
+      h.rating = h.baseRating;
+      h.ratingBreakdown = h.baseBreakdown.map(b => ({...b}));
+      continue;
+    }
+    let weighted = 0, original = 0;
+    for (const k of keys) {
+      const f=criterionFraction(h,k,voted);
+      weighted += f * tunedWeights[k];
+      original += f * base[k];
+    }
+    const own = votes[homeKey(h)];
+    const direct = own ? own.vote * 3 : 0;
+    h.rating = h.baseRating == null ? null : clamp(Math.round(h.baseRating + weighted - original + direct),0,100);
+    h.ratingBreakdown = keys.map(k => {
+      const b=h.baseBreakdown.find(x=>x.key===k);
+      const max=tunedWeights[k];
+      const f=criterionFraction(h,k,voted);
+      let note=b ? b.note : '';
+      if (!b) {
+        if(k==='price') note=h.value && h.value.pct!=null && !isGuess(h) ? 'Asking price compared with estimated value: '+signedPct(h.value.pct) : 'No comparable asking price';
+        if(k==='style') { const tags=styleTags(h); note=tags.length ? 'Listing description: '+tags.join(', ') : 'Limited style details in listing'; }
+        if(k==='layout') note='Estimated from layout details in the listing, bedrooms, and bathrooms';
+        if(k==='condition') note='Estimated from move-in readiness, construction year, and renovation year';
+      }
+      return {...(b||{}), key:k, label:b ? b.label : EXTRA_FACTORS[k].label,
+        score:Math.round(f*max*10)/10, max:Math.round(max*10)/10, note};
+    });
+  }
+  renderWeights();
+}
+
+function saveVotes() {
+  try { localStorage.setItem(VOTES_STORAGE_KEY,JSON.stringify(votes)); } catch(e) {}
+}
+function voteHtml(h) {
+  const v=votes[homeKey(h)];
+  return '<span class="votes">' + [[1,'up','Thumbs up'],[-1,'down','Thumbs down']].map(([n,icon,label]) => {
+    const active=!!v && v.vote===n;
+    const l=label+': '+h.address;
+    return '<button type="button" class="vote-btn'+(active?' active '+icon:'')+'" data-vote="'+n+'" data-id="'+esc(h.id)+'" aria-pressed="'+active+'"'+labels(l)+'>'+ICONS[icon]+'</button>';
+  }).join('')+'</span>';
+}
+function numberText(n) { return String(Math.round(n*10)/10); }
+function renderWeights() {
+  const list=$('weightList');
+  if(!list) return;
+  const criteria=DATA.criteria||[];
+  const entries=Object.keys(tunedWeights).map(k=>{
+    const base=criteria.find(c=>c.key===k);
+    return {k,label:base?base.label:EXTRA_FACTORS[k].label,base:base?base.max:0,w:tunedWeights[k]};
+  });
+  list.innerHTML=entries.map(e=>{
+    const changed=Math.abs(e.w-e.base)>=.05;
+    return '<div class="weight-row"><span>'+esc(e.label)+'</span><strong title="'+(changed?'Original: '+e.base+' → tuned: '+numberText(e.w):'Points')+'">'+(changed?'<span class="weight-change">'+numberText(e.base)+' → </span>':'')+numberText(e.w)+'</strong></div>';
+  }).join('')+'<div class="weight-row" style="background:#222;color:#fff;border-color:#222"><span>∑</span><strong title="Total points" aria-label="Total: 100 points">100</strong></div>';
+
+  // Round displayed weights so the visible rows also add up to 100.
+  if(entries.length) {
+    const rounded=entries.map(e=>Math.round(e.w*10)/10);
+    const diff=Math.round((100-rounded.reduce((a,b)=>a+b,0))*10)/10;
+    if(diff) {
+      let idx=0;
+      rounded.forEach((v,i)=>{if(v>rounded[idx])idx=i;});
+      const strong=list.children[idx].querySelector('strong');
+      const e=entries[idx];
+      strong.innerHTML=(Math.abs(e.w-e.base)>=.05?'<span class="weight-change">'+numberText(e.base)+' → </span>':'')+numberText(rounded[idx]+diff);
+    }
+  }
+  if($('copyVotes')) $('copyVotes').disabled=Object.keys(votes).length===0;
+  if($('resetVotes')) $('resetVotes').disabled=Object.keys(votes).length===0;
+}
+
+function refreshTunedViews() {
+  if (state.likedOnly || state.newOnly) {
+    const y = window.scrollY;
+    const current = $('detail').scrollTop;
+    const rows = visible();
+    const ids = rows.map(h => String(h.id));
+    const existing = Array.from($('grid').querySelectorAll(':scope > .card')).map(c => c.dataset.id);
+    if (ids.length !== existing.length || ids.some(id => !existing.includes(id))) {
+      if (state.selected && !ids.includes(String(state.selected))) clearPreview();
+      render(false);
+    }
+    $('detail').scrollTop = current;
+    window.scrollTo(window.scrollX,y);
+  }
+  const y=window.scrollY;
+  const grid=$('grid');
+  const cards=new Map(Array.from(grid.querySelectorAll(':scope > .card')).map(c=>[c.dataset.id,c]));
+  const rows=visible();
+  if(rows.length!==cards.size || rows.some(h=>!cards.has(String(h.id)))) {
+    render(false);
+  } else {
+    for(const h of rows) {
+      const card=cards.get(String(h.id));
+      grid.appendChild(card);
+      const pill=card.querySelector('.rating-pill');
+      if(pill && h.rating!=null) {
+        pill.innerHTML=ICONS.star+h.rating;
+        pill.title='My rating '+h.rating+' out of 100';
+        pill.setAttribute('aria-label',pill.title);
+      }
+      const old=card.querySelector('.votes');
+      if(old) old.outerHTML=voteHtml(h);
+    }
+  }
+  if(state.detailOpen) {
+    const h=DATA.homes.find(x=>x.id===state.detailId);
+    if(h) {
+      const temp=document.createElement('div');
+      temp.innerHTML=detailHtml(h);
+      for(const selector of ['.rating-pill','.votes','.rating-big','.breakdown','.detail-tags']) {
+        const old=$('detail').querySelector(selector);
+        const fresh=temp.querySelector(selector);
+        if(old&&fresh) old.replaceWith(fresh);
+      }
+      // Newly added factors may appear after a vote.
+      const oldRating=Array.from($('detail').querySelectorAll('.detail-content > h3')).find(x=>x.querySelector('.rating-big'));
+      if(!oldRating && h.ratingBreakdown.length) {
+        // Existing rated homes already have a rating section.
+      }
+    }
+  }
+  window.scrollTo(window.scrollX,y);
+}
+
+let feedbackId=null;
+function closeFeedback() {
+  feedbackId=null;
+  $('feedback').hidden=true;
+}
+function feedbackHome() { return DATA.homes.find(h=>h.id===feedbackId); }
+function showFeedback(h) {
+  const v=votes[homeKey(h)];
+  if(!v) { closeFeedback(); return; }
+  feedbackId=h.id;
+  $('toast').hidden=true;
+  $('feedback').innerHTML=
+    '<div class="feedback-head"><span class="feedback-title"'+labels(v.vote>0?'What did you like?':'What did you dislike?')+'>'+(v.vote>0?ICONS.up:ICONS.down)+'<span>'+esc(h.address)+'</span></span>'+
+    '<button type="button" class="feedback-close" id="feedbackClose" aria-label="Done" title="Done">'+ICONS.close+'</button></div>'+
+    '<div class="feedback-chips">'+Object.entries(VOTE_REASONS).map(([k,names])=>
+      '<button type="button" class="feedback-chip" data-reason="'+k+'" aria-pressed="'+v.reasons.includes(k)+'">'+esc(names[v.vote>0?0:1])+'</button>'
+    ).join('')+'</div>'+
+    '<input id="feedbackOther" type="text" maxlength="160" placeholder="Other" aria-label="Other reason" enterkeyhint="done" value="'+esc(v.other)+'">';
+  $('feedback').hidden=false;
+}
+
+document.addEventListener('click',e=>{
+  const btn=e.target.closest('[data-vote]');
+  if(btn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const h=DATA.homes.find(x=>x.id===btn.dataset.id);
+    if(!h)return;
+    const k=homeKey(h);
+    const direction=Number(btn.dataset.vote);
+    if(votes[k] && votes[k].vote===direction) {
+      delete votes[k];
+      closeFeedback();
+    } else {
+      votes[k]={vote:direction,address:h.address,reasons:[],other:''};
+    }
+    saveVotes();
+    applyTuning();
+    refreshTunedViews();
+    if(votes[k])showFeedback(h);
+    return;
+  }
+  const reason=e.target.closest('[data-reason]');
+  if(reason) {
+    e.stopPropagation();
+    const h=feedbackHome();
+    if(!h||!votes[homeKey(h)])return;
+    const v=votes[homeKey(h)];
+    const k=reason.dataset.reason;
+    v.reasons=v.reasons.includes(k)?v.reasons.filter(r=>r!==k):[...v.reasons,k];
+    reason.setAttribute('aria-pressed',String(v.reasons.includes(k)));
+    saveVotes();
+    applyTuning();
+    refreshTunedViews();
+    return;
+  }
+  if(e.target.closest('#feedbackClose')) {closeFeedback();return;}
+  if(!$('feedback').hidden && !e.target.closest('#feedback')) closeFeedback();
+},true);
+
+document.addEventListener('input',e=>{
+  if(e.target.id!=='feedbackOther')return;
+  const h=feedbackHome();
+  if(!h||!votes[homeKey(h)])return;
+  votes[homeKey(h)].other=e.target.value;
+  saveVotes();
+});
+document.addEventListener('keydown',e=>{
+  if($('feedback').hidden)return;
+  if(e.key==='Escape' || (e.key==='Enter' && e.target.id==='feedbackOther')) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeFeedback();
+  }
+},true);
+
+function votesText() {
+  return JSON.stringify(Object.entries(votes).map(([k,v])=>({
+    home:v.address||k,
+    vote:v.vote>0?'+':'-',
+    ...(v.reasons.length?{reasons:v.reasons.map(r=>VOTE_REASONS[r][v.vote>0?0:1])}:{}),
+    ...(v.other.trim()?{other:v.other.trim()}:{})
+  })));
+}
+$('copyVotes').addEventListener('click',async()=>{
+  const text=votesText();
+  const out=$('voteExport');
+  let copied=false;
+  try {
+    if(navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      copied=true;
+    }
+  } catch(e) {}
+  if(!copied) {
+    out.hidden=false;
+    out.value=text;
+    out.focus();
+    out.select();
+    try {copied=document.execCommand('copy');} catch(e) {}
+  }
+  const b=$('copyVotes');
+  b.innerHTML=copied?ICONS.sold:ICONS.copy;
+  b.title=copied?'Votes copied':'Select and copy votes';
+  b.setAttribute('aria-label',b.title);
+  if(copied)out.hidden=true;
+  setTimeout(()=>{b.innerHTML=ICONS.copy;b.title='Copy votes';b.setAttribute('aria-label','Copy votes');},2000);
+});
+$('resetVotes').addEventListener('click',()=>{
+  votes={};
+  saveVotes();
+  closeFeedback();
+  $('voteExport').hidden=true;
+  applyTuning();
+  refreshTunedViews();
+});
+window.addEventListener('storage',e=>{
+  if(e.key===VOTES_STORAGE_KEY) {
+    votes=loadVotes();
+    applyTuning();
+    refreshTunedViews();
+    closeFeedback();
+  }
+});
+
 // Initial render
+applyTuning();
 changeSchools();
 render(true);
 syncView();
