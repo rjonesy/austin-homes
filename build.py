@@ -1076,6 +1076,11 @@ TEMPLATE = r"""<!DOCTYPE html>
     font-size:11px; font-weight:600; line-height:1.4;
   }
 
+  .detail .detail-info-end { display:flex; justify-content:flex-end; margin-top:6px; }
+  .detail .detail-info-end .info-btn { width:36px; height:36px; border:0; background:transparent; color:#888; }
+  .detail .detail-info-end .info-btn svg { width:16px; height:16px; }
+  .detail-photo .rendering-label { top:auto; bottom:42px; left:10px; }
+  .preview-photo-wrap .rendering-label { left:5px; bottom:5px; font-size:9px; padding:1px 5px; }
   .votes { display:inline-flex; align-items:center; gap:4px; pointer-events:auto; flex:none; }
   .vote-btn {
     width:32px; height:32px; padding:0; border:0; border-radius:50%;
@@ -1114,9 +1119,6 @@ TEMPLATE = r"""<!DOCTYPE html>
   .quick-new.active { background:#1d4ed8; border-color:#1d4ed8; }
   @media(max-width:820px) { .quick-like { width:32px; padding:0; } }
  
-  .footer-info { display:flex; justify-content:center; gap:8px; margin-top:22px; }
-  .footer-info .info-btn { border-color:transparent; background:transparent; color:#777; }
-  .footer-info + .map-attrib { margin-top:4px; text-align:center; }
 </style>
 </head>
 <body>
@@ -1166,14 +1168,8 @@ TEMPLATE = r"""<!DOCTYPE html>
       </div>
     </div>
     <div class="grid" id="grid"></div>
-    <div class="footer-info">
-        <button class="info-btn" id="valueInfoBtn" type="button" aria-label="How value estimates work" title="How value estimates work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 3 3 5-7"/><circle cx="20" cy="6" r=".5"/></svg></button>
-        <button class="info-btn" id="ratingInfoBtn" type="button" aria-label="How rating works" title="How rating works">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-        </button>
-    </div>
     <p class="map-attrib">&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors.</p>
-    <div class="empty" id="empty" hidden><h2>No homes found</h2><p id="emptyMsg">Try another address or show homes from both sources.</p><button class="secondary icon-reset" id="reset" type="button" aria-label="Clear filters" title="Clear filters"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18l-7 8v6l-4 2v-8z"/><path d="m17 16 4 4m0-4-4 4"/></svg></button></div>
+    <div class="empty" id="empty" hidden><h2>No homes found</h2><p id="emptyMsg">Try another address or clear the filters.</p><button class="secondary icon-reset" id="reset" type="button" aria-label="Clear filters" title="Clear filters"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18l-7 8v6l-4 2v-8z"/><path d="m17 16 4 4m0-4-4 4"/></svg></button></div>
   </section>
   <aside class="map-panel" id="mapPanel" aria-label="Map of homes and schools">
     <div id="map"></div>
@@ -1337,7 +1333,7 @@ function preloadAround(h, idx) {
 
 const galleryRequests = new WeakMap();
 function renderingLabel(h, idx) {
-  return h.renderings && h.renderings[idx]
+  return h.renderings && idx >= 0 && h.renderings[idx]
     ? '<span class="rendering-label"' + labels('Architectural rendering, not a real photo') + '>Rendering</span>'
     : '';
 }
@@ -1863,7 +1859,7 @@ function showHomePreview(id) {
   state.selected = id; state.school = null;
   $('preview').innerHTML =
     '<button class="preview-card" type="button" id="previewCard">' +
-    '<span class="preview-photo-wrap">' + (h.photo ? '<img class="preview-photo" src="' + esc(h.photo) + '" alt="' + esc(h.address) + '">' : '<span class="preview-photo"></span>') + newBadgeHtml(h) + '</span>' +
+    '<span class="preview-photo-wrap">' + (h.photo ? '<img class="preview-photo" src="' + esc(h.photo) + '" alt="' + esc(h.address) + '">' : '<span class="preview-photo"></span>') + newBadgeHtml(h) + renderingLabel(h, (h.photos || []).indexOf(h.photo)) + '</span>' +
     '<span class="preview-text"><span class="addr">' + esc(h.address) + '</span>' + metricsHtml(h, true) + priceRowHtml(h) + '</span></button>' +
     closePreviewButton();
   $('preview').hidden = false;
@@ -1979,8 +1975,11 @@ function valueSectionHtml(h) {
       '</div>' +
       '<p class="value-why">' + esc(v.rationale) + '</p>' +
       '<div class="value-meta"><span class="value-conf" role="img"' + labels('Confidence: ' + confidence) + '>' + confidenceIcon + '</span>' +
-      '<button type="button" class="info-btn" data-value-info' + labels('How the value estimate works') + '>' + ICONS.info + '</button></div>' +
+      '</div>' +
       (comps ? '<div class="comps"><div class="value-k" style="margin-top:10px">' + namedIcon('home', 'Comparable closed sales. Texas does not disclose sale prices; struck-through = last list price; ~ = estimated sale price.') + '</div>' + comps + '</div>' : '') +
+      '<div class="detail-info-end">' +
+      '<button type="button" class="info-btn detail-value-info" data-value-info' + labels('How the value estimate works') + '>' + ICONS.info + '</button>' +
+      '</div>' +
     '</div>';
 }
 
@@ -1996,14 +1995,15 @@ function detailHtml(h) {
   // Rating breakdown
   let ratingSection = '';
   if (h.rating != null && h.ratingBreakdown && h.ratingBreakdown.length) {
-    ratingSection = '<h3>' + namedIcon('star', 'My rating', 'section-icon') + '<span class="rating-big" title="My rating: ' + h.rating + ' out of 100">' + h.rating + ' / 100</span><button type="button" class="info-btn detail-rating-info" data-rating-info' + labels('How rating works') + '>' + ICONS.info + '</button></h3>' +
+    ratingSection = '<h3>' + namedIcon('star', 'My rating', 'section-icon') + '<span class="rating-big" title="My rating: ' + h.rating + ' out of 100">' + h.rating + ' / 100</span></h3>' +
       '<div class="breakdown">' + h.ratingBreakdown.map(b => {
         const pct = Math.round((b.score / b.max) * 100);
         return '<div class="br-row"><div class="br-top"><span>' + esc(b.label) + (b.unknown ? '<span class="unk-badge" role="img"' + labels('Unknown') + '>' + ICONS.unknown + '</span>' : '') + '</span><span>' + b.score + ' / ' + b.max + '</span></div>' +
           '<div class="br-bar"><div class="br-fill" style="width:' + pct + '%"></div></div>' +
           '<div class="br-note">' + esc(b.note) + '</div></div>';
-      }).join('') + '</div>';
+      }).join('') + '</div>' + '<div class="detail-info-end"><button type="button" class="info-btn detail-rating-info" data-rating-info' + labels('How rating works') + '>' + ICONS.info + '</button></div>';
   }
+  if (!ratingSection) ratingSection = '<div class="detail-info-end"><button type="button" class="info-btn detail-rating-info" data-rating-info' + labels('How rating works') + '>' + ICONS.info + '</button></div>';
 
   // Tax section
   let taxSection = sectionHead('annualTax', 'Property tax (Travis CAD)');
@@ -2325,7 +2325,6 @@ $('weightList').innerHTML = (DATA.criteria || []).map(c =>
   '<div class="weight-row"><span>' + esc(c.label) + '</span><strong title="Points">' + c.max + '</strong></div>'
 ).join('') + '<div class="weight-row" style="background:#222;color:#fff;border-color:#222"><span>∑</span><strong title="Total points" aria-label="Total: 100 points">100</strong></div>';
 function openRatingInfo() { $('infoOverlay').hidden = false; syncView(); $('closeInfo').focus(); }
-$('ratingInfoBtn').addEventListener('click', openRatingInfo);
 $('detail').addEventListener('click', e => { if (e.target.closest('[data-rating-info]')) openRatingInfo(); });
 
 // Value estimate explanation
@@ -2336,7 +2335,6 @@ $('detail').addEventListener('click', e => { if (e.target.closest('[data-rating-
     .filter(Boolean).map(t => '<p>' + esc(t) + '</p>').join('') + (src ? '<p><strong>Sources</strong></p><ul>' + src + '</ul>' : '');
 })();
 function openValueInfo() { $('valueOverlay').hidden = false; syncView(); $('closeValue').focus(); }
-$('valueInfoBtn').addEventListener('click', openValueInfo);
 $('closeValue').addEventListener('click', () => { $('valueOverlay').hidden = true; syncView(); });
 $('valueOverlay').addEventListener('click', e => { if (e.target === $('valueOverlay')) { $('valueOverlay').hidden = true; syncView(); } });
 $('detail').addEventListener('click', e => { if (e.target.closest('[data-value-info]')) openValueInfo(); });
