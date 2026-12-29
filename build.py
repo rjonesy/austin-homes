@@ -322,6 +322,20 @@ def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_re
                 "estAnnual": tax.get("estAnnualTax"),
                 "units": tax.get("taxingUnits") or [],
             }
+            rec["tax"]["pid"] = tax.get("pid")
+            rec["tax"]["situs"] = (tax.get("situs") or "").strip()
+            if tax.get("combined"):
+                rec["tax"].update({
+                    "combined": True,
+                    "combinedLabel": tax.get("combinedLabel"),
+                    "pids": tax.get("pids") or [],
+                    "parcels": tax.get("parcels") or [],
+                    "mixedTaxRates": bool(tax.get("mixedTaxRates")),
+                })
+            if tax.get("matchNote"):
+                rec["tax"]["matchNote"] = tax["matchNote"]
+            if tax.get("ownershipCombined"):
+                rec["tax"]["ownershipCombined"] = True
         else:
             rec["tax"] = None
 
@@ -1270,13 +1284,33 @@ function detailHtml(h) {
     const t = h.tax;
     const mktNote = (t.market && t.market !== t.appraised) ? '<div class="tax-note">TCAD market value: ' + money(t.market) + ' (appraised reflects cap/limitation).</div>' : '';
     const landNote = t.landOnly ? '<div class="tax-note">Appraised as land only (new construction / tear-down lot).</div>' : '';
-    const unitsHtml = (t.units && t.units.length)
+    let unitsHtml = (t.units && t.units.length)
       ? '<div class="tax-units">' + t.units.map(u => '<div class="tax-unit"><span>' + esc(u.name) + '</span><span>' + Number(u.rate).toFixed(4) + '%</span></div>').join('') + '</div>'
       : '';
-    taxSection += '<div class="tax-card">' + landNote + mktNote +
+    let combinedNote = '';
+    if (t.combined && t.parcels && t.parcels.length) {
+      combinedNote = '<div style="font-size:13px;font-weight:600;margin-bottom:10px">' + esc(t.combinedLabel || ('Combined value of ' + t.parcels.length + ' Travis CAD parcels')) + '</div>';
+      unitsHtml = '<div class="tax-units">' + t.parcels.map(p =>
+        '<div style="margin-bottom:8px"><div class="tax-unit"><strong>' + esc(p.situs) + ' (Parcel ' + esc(p.pid) + ')</strong></div>' +
+        '<div class="tax-unit"><span>Appraised value</span><span>' + money(p.appraisedValue) + '</span></div>' +
+        '<div class="tax-unit"><span>Total tax rate</span><span>' + (p.totalTaxRate ? Number(p.totalTaxRate).toFixed(4) + '%' : 'Unavailable') + '</span></div>' +
+        (p.taxingUnits || []).map(u => '<div class="tax-unit" style="padding-left:10px"><span>' + esc(u.name) + '</span><span>' + Number(u.rate).toFixed(4) + '%</span></div>').join('') +
+        '</div>'
+      ).join('') + '</div>';
+    }
+    if (t.mixedTaxRates) {
+      combinedNote += '<div class="tax-note">These parcels have different tax rates. The combined rate is weighted by the appraised value of each parcel. Estimated annual tax adds together the tax calculated for each parcel.</div>';
+    }
+    if (t.matchNote) {
+      combinedNote += '<div style="font-size:12px;color:#666;margin-bottom:10px">' + esc(t.matchNote) + '</div>';
+    }
+    if (t.ownershipCombined) {
+      combinedNote += '<div style="font-size:12px;color:#666;margin-bottom:10px">Whole-property value across all ownership shares.</div>';
+    }
+    taxSection += '<div class="tax-card">' + landNote + mktNote + combinedNote +
       '<div class="tax-grid">' +
-        '<div><div class="tax-k">' + esc(t.year) + ' Appraised Value</div><div class="tax-v">' + money(t.appraised) + '</div></div>' +
-        '<div><div class="tax-k">' + esc(t.year) + ' Total Tax Rate</div><div class="tax-v">' + (t.rate ? Number(t.rate).toFixed(4) + '%' : 'Unavailable') + '</div></div>' +
+        '<div><div class="tax-k">' + esc(t.year) + (t.combined ? ' Combined' : '') + ' Appraised Value</div><div class="tax-v">' + money(t.appraised) + '</div></div>' +
+        '<div><div class="tax-k">' + esc(t.year) + (t.mixedTaxRates ? ' Weighted' : '') + ' Total Tax Rate</div><div class="tax-v">' + (t.rate ? Number(t.rate).toFixed(4) + '%' : 'Unavailable') + '</div></div>' +
         '<div><div class="tax-k">Est. Annual Tax (pre-exemptions)</div><div class="tax-v">' + (t.estAnnual ? money(t.estAnnual) : 'Unavailable') + '</div></div>' +
       '</div>' + unitsHtml + '</div>';
   } else {
