@@ -697,14 +697,13 @@ TEMPLATE = r"""<!DOCTYPE html>
   .detail-ppsf { font-size:15px; font-weight:500; color:var(--muted); margin-left:8px; }
   .detail-dom { display:inline-flex; align-items:center; gap:5px; color:var(--muted); margin-top:4px; font-size:13px; }
   .detail-tags { display:flex; flex-wrap:wrap; gap:6px; }
-  .ftag { display:inline-flex; align-items:center; gap:5px; padding:5px 10px; border-radius:999px; background:#f5f5f5; font-size:12px; font-weight:600; color:#333; }
-  .ftag svg { width:14px; height:14px; }
+  .ftag { display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; border-radius:999px; background:#f5f5f5; color:#333; }
+  .ftag svg { width:18px; height:18px; }
 
-  .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:0; padding:0 0 20px; border-bottom:1px solid var(--line); }
-  .stat { margin:0; display:flex; align-items:center; gap:9px; padding:10px 12px; border-radius:12px; background:#fafafa; border:1px solid var(--line); }
+  .stats { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; margin:0; padding:0 0 18px; border-bottom:1px solid var(--line); }
+  .stat { margin:0; display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
   .stat svg { width:18px; height:18px; color:#444; }
-  .stat-v { font-size:15px; font-weight:700; line-height:1.2; }
-  .stat-l { font-size:11px; color:var(--muted); }
+  .stat-v { font-size:15px; font-weight:600; line-height:1.2; }
 
   .detail h3 { font-size:18px; letter-spacing:-.015em; margin:24px 0 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
   .description { margin:0; font-size:15px; line-height:1.68; color:#444; white-space:pre-line; overflow-wrap:anywhere; }
@@ -817,6 +816,19 @@ TEMPLATE = r"""<!DOCTYPE html>
     .source-link { flex:1 1 100%; }
     .info-panel { width:calc(100% - 32px); margin:24px auto; }
   }
+  .value-grid { display:flex; flex-wrap:wrap; align-items:center; gap:10px 20px; }
+  .icon-value { display:flex; align-items:center; flex-wrap:wrap; gap:3px 6px; margin-top:0; min-width:0; }
+  .icon-value svg { width:18px; height:18px; color:#555; }
+  .value-grid .icon-value svg { width:20px; height:20px; }
+  .tax-grid { display:flex; flex-wrap:wrap; align-items:center; gap:12px 20px; }
+  .value-year { font-size:11px; font-weight:400; color:var(--muted); }
+  .parcel-values { display:flex; flex-wrap:wrap; gap:6px 16px; margin:3px 0 4px; color:var(--ink); }
+  .parcel-v { font-size:13px; font-weight:600; }
+  .parcel-v svg { width:15px; height:15px; }
+  .comp-facts { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; margin-top:4px; }
+  .comp-bit { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+  .comp-bit svg { width:14px; height:14px; color:#555; }
+  .comp-sale { color:var(--ink); font-weight:600; }
 </style>
 </head>
 <body>
@@ -930,6 +942,12 @@ const HIDDEN_STORAGE_KEY = 'austin_homes_hidden_v1';
 
 // Consistent 1.8px inline SVG icons
 const ICONS = {
+  estimated: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 3 3 5-7"/><circle cx="20" cy="6" r=".5"/></svg>',
+  comparison: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M7 21h10M5 7h14M8 7l-1 0M5 7l-3 7h6L5 7Zm14 0-3 7h6l-3-7Z"/></svg>',
+  asking: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12V3h9l9 9-9 9-9-9Z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>',
+  appraised: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-6 9 6H3Zm1 11h16M6 12v5m4-5v5m4-5v5m4-5v5"/></svg>',
+  taxRate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 15.5 7-7"/><circle cx="9" cy="9" r=".8"/><circle cx="15" cy="15" r=".8"/></svg>',
+  annualTax: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14v18l-3-2-4 2-4-2-3 2V3Zm8.5 4.5H10a1.5 1.5 0 0 0 0 3h4a1.5 1.5 0 0 1 0 3h-4.5M12 6v9M9 17h6"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   bed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 18V8m0 5h20v5M2 13V9a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v4m0-2h7a4 4 0 0 1 4 4v2"/></svg>',
   bath: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16v3a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-3Zm2 0V6a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v1M7 20l-1 2m11-2 1 2"/></svg>',
@@ -1461,40 +1479,49 @@ function fmtMonth(iso) {
   const p = String(iso).split('-');
   return p.length >= 2 ? m[Number(p[1]) - 1] + ' ' + p[0] : iso;
 }
+function a11y(label) {
+  return ' role="group" aria-label="' + esc(label) + '" title="' + esc(label) + '"';
+}
+function iconValue(cls, icon, label, value, suffix) {
+  const year = suffix != null && suffix !== '' ? '<span class="value-year">' + esc(suffix) + '</span>' : '';
+  return '<div class="' + cls + ' icon-value"' + a11y(label + ': ' + value + (year ? ' (' + suffix + ')' : '')) + '>' +
+    ICONS[icon] + '<span class="icon-value-text">' + esc(value) + '</span>' + year + '</div>';
+}
+
 function valueSectionHtml(h) {
   const v = h.value;
   if (!v) return '';
   const guess = isGuess(h);
   let diffHtml;
   if (guess) {
-    diffHtml = '<div><div class="value-k">Asking price</div><div class="value-v">Upon request</div></div>';
+    diffHtml = '<div>' + iconValue('value-v', 'asking', 'Asking price', 'Upon request') + '</div>';
   } else if (v.pct != null) {
     const kind = v.pct >= 1 ? 'over' : v.pct <= -1 ? 'under' : '';
     const sign = v.diff > 0 ? '+' : v.diff < 0 ? '\u2212' : '';
     const word = kind === 'over' ? ' over' : kind === 'under' ? ' under' : '';
-    diffHtml = '<div><div class="value-k">Asking vs. estimate</div><div class="value-v ' + kind + '">' + sign + money(Math.abs(v.diff)) + ' (' + (kind ? pctText(v.pct) : '0%') + word + ')</div></div>';
+    diffHtml = '<div>' + iconValue('value-v ' + kind, 'comparison', 'Asking vs. estimate', sign + money(Math.abs(v.diff)) + ' (' + (kind ? pctText(v.pct) : '0%') + word + ')') + '</div>';
   } else {
     diffHtml = '';
   }
   const comps = (v.comps || []).map(c => {
     const name = c.url ? '<a href="' + esc(c.url) + '" target="_blank" rel="noopener noreferrer">' + esc(c.address) + '</a>' : esc(c.address);
     const bits = [];
-    if (c.soldDate) bits.push('Sold ' + fmtMonth(c.soldDate));
-    if (c.lastListPrice) bits.push('last list ' + money(c.lastListPrice));
-    if (c.estSalePrice) bits.push('est. sale ' + money(c.estSalePrice));
-    if (c.sqft) bits.push(Number(c.sqft).toLocaleString() + ' sqft');
-    if (c.acres) bits.push(c.acres + ' ac');
-    return '<div class="comp"><div class="comp-top"><span>' + name + '</span></div><div class="comp-sub">' + esc(bits.join(' · ')) + '</div>' + (c.note ? '<div class="comp-sub">' + esc(c.note) + '</div>' : '') + '</div>';
+    if (c.soldDate) bits.push('<span class="comp-bit">Sold ' + esc(fmtMonth(c.soldDate)) + '</span>');
+    if (c.lastListPrice) bits.push('<s class="comp-bit comp-list"' + a11y('Last list price: ' + money(c.lastListPrice)) + '>' + esc(money(c.lastListPrice)) + '</s>');
+    if (c.estSalePrice) bits.push('<span class="comp-bit comp-sale"' + a11y('Estimated sale price: ' + money(c.estSalePrice)) + '>~' + esc(money(c.estSalePrice)) + '</span>');
+    if (c.sqft) bits.push('<span class="comp-bit"' + a11y(Number(c.sqft).toLocaleString() + ' square feet') + '>' + ICONS.sqft + esc(Number(c.sqft).toLocaleString()) + ' sqft</span>');
+    if (c.acres) bits.push('<span class="comp-bit"' + a11y(c.acres + ' acres') + '>' + ICONS.acres + esc(c.acres) + ' ac</span>');
+    return '<div class="comp"><div class="comp-top"><span>' + name + '</span></div><div class="comp-sub comp-facts">' + bits.join('') + '</div>' + (c.note ? '<div class="comp-sub">' + esc(c.note) + '</div>' : '') + '</div>';
   }).join('');
   return '<h3><span>Value estimate</span>' + (guess ? '' : valueBadge(h)) + '</h3>' +
     '<div class="value-card">' +
       '<div class="value-grid">' +
-        '<div><div class="value-k">Estimated value</div><div class="value-v">' + money(v.estimated) + '</div></div>' +
+        '<div>' + iconValue('value-v', 'estimated', 'Estimated value', money(v.estimated)) + '</div>' +
         diffHtml +
       '</div>' +
       '<p class="value-why">' + esc(v.rationale) + '</p>' +
       '<span class="value-conf">Confidence: ' + esc(v.confidence === 'medium' ? 'Medium' : 'Low') + '</span>' +
-      (comps ? '<div class="comps"><div class="value-k" style="margin-top:10px">Closed sales used (Texas does not disclose sale prices; est. sale = last list price − 6.4%)</div>' + comps + '</div>' : '') +
+      (comps ? '<div class="comps"><div class="value-k" style="margin-top:10px">Closed sales used (Texas does not disclose sale prices; struck-through = last list price; ~ = est. sale, 6.4% below last list)</div>' + comps + '</div>' : '') +
       '<div class="value-note">Comps-based estimate, not an appraisal. <button type="button" data-value-info>How it\'s estimated</button></div>' +
     '</div>';
 }
@@ -1509,17 +1536,18 @@ function detailHtml(h) {
     : '<button class="detail-hide-btn" id="detailHideBtn" type="button">' + ICONS.close + 'Hide</button>';
 
   const tags = [];
-  if (h.pool) tags.push('<span class="ftag">' + ICONS.pool + 'Pool</span>');
-  if (h.view) tags.push('<span class="ftag">' + ICONS.view + 'View</span>');
-  if (h.waterfront) tags.push('<span class="ftag">' + ICONS.water + 'Waterfront</span>');
+  const feature = (icon, label) => '<span class="ftag" role="img" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + ICONS[icon] + '</span>';
+  if (h.pool) tags.push(feature('pool', 'Pool'));
+  if (h.view) tags.push(feature('view', 'View'));
+  if (h.waterfront) tags.push(feature('water', 'Waterfront'));
 
   const stats = [
-    h.beds != null && [ICONS.bed, h.beds, 'Bedrooms'],
-    h.baths != null && [ICONS.bath, h.baths, h.bathNote || 'Bathrooms'],
-    h.sqft && [ICONS.sqft, Number(h.sqft).toLocaleString() + ' sqft', h.sqftSource ? 'Living area (from ' + h.sqftSource + ')' : 'Living area'],
-    h.acres && [ICONS.acres, h.acres + ' ac', 'Lot size'],
-    h.garage != null && [ICONS.garage, h.garage + '-car', 'Garage'],
-    h.year && [ICONS.year, h.year, 'Year built'],
+    h.beds != null && [ICONS.bed, h.beds, 'Bedrooms', h.beds + ' bedrooms'],
+    h.baths != null && [ICONS.bath, h.baths, 'Bathrooms', h.baths + ' bathrooms' + (h.bathNote ? ' (' + h.bathNote + ')' : '')],
+    h.sqft && [ICONS.sqft, Number(h.sqft).toLocaleString() + ' sqft', 'Living area', Number(h.sqft).toLocaleString() + ' square feet' + (h.sqftSource ? ' (from ' + h.sqftSource + ')' : '')],
+    h.acres && [ICONS.acres, h.acres + ' ac', 'Lot size', 'Lot size: ' + h.acres + ' acres'],
+    h.garage != null && [ICONS.garage, h.garage, 'Garage', h.garage + '-car garage'],
+    h.year && [ICONS.year, h.year, 'Year built', 'Year built: ' + h.year],
   ].filter(Boolean);
 
   // Rating breakdown
@@ -1548,8 +1576,10 @@ function detailHtml(h) {
       combinedNote = '<div style="font-size:13px;font-weight:600;margin-bottom:10px">' + esc(t.combinedLabel || ('Combined value of ' + t.parcels.length + ' Travis CAD parcels')) + '</div>';
       unitsHtml = '<div class="tax-units">' + t.parcels.map(p =>
         '<div style="margin-bottom:8px"><div class="tax-unit"><strong>' + esc(p.situs) + ' (Parcel ' + esc(p.pid) + ')</strong></div>' +
-        '<div class="tax-unit"><span>Appraised value</span><span>' + money(p.appraisedValue) + '</span></div>' +
-        '<div class="tax-unit"><span>Total tax rate</span><span>' + (p.totalTaxRate ? Number(p.totalTaxRate).toFixed(4) + '%' : 'Unavailable') + '</span></div>' +
+        '<div class="parcel-values">' +
+          iconValue('parcel-v', 'appraised', 'Appraised value', money(p.appraisedValue)) +
+          iconValue('parcel-v', 'taxRate', 'Total tax rate', p.totalTaxRate ? Number(p.totalTaxRate).toFixed(4) + '%' : 'Unavailable') +
+        '</div>' +
         (p.taxingUnits || []).map(u => '<div class="tax-unit" style="padding-left:10px"><span>' + esc(u.name) + '</span><span>' + Number(u.rate).toFixed(4) + '%</span></div>').join('') +
         '</div>'
       ).join('') + '</div>';
@@ -1565,9 +1595,9 @@ function detailHtml(h) {
     }
     taxSection += '<div class="tax-card">' + landNote + mktNote + combinedNote +
       '<div class="tax-grid">' +
-        '<div><div class="tax-k">' + esc(t.year) + (t.combined ? ' Combined' : '') + ' Appraised Value</div><div class="tax-v">' + money(t.appraised) + '</div></div>' +
-        '<div><div class="tax-k">' + esc(t.year) + (t.mixedTaxRates ? ' Weighted' : '') + ' Total Tax Rate</div><div class="tax-v">' + (t.rate ? Number(t.rate).toFixed(4) + '%' : 'Unavailable') + '</div></div>' +
-        '<div><div class="tax-k">Est. Annual Tax (pre-exemptions)</div><div class="tax-v">' + (t.estAnnual ? money(t.estAnnual) : 'Unavailable') + '</div></div>' +
+        iconValue('tax-v', 'appraised', (t.combined ? 'Combined ' : '') + 'Appraised value', money(t.appraised), t.year) +
+        iconValue('tax-v', 'taxRate', (t.mixedTaxRates ? 'Weighted ' : '') + 'Total tax rate', t.rate ? Number(t.rate).toFixed(4) + '%' : 'Unavailable', t.year) +
+        iconValue('tax-v', 'annualTax', 'Estimated annual tax (pre-exemptions)', t.estAnnual ? money(t.estAnnual) + '/yr' : 'Unavailable') +
       '</div>' + unitsHtml + '</div>';
   } else {
     taxSection += '<div class="tax-card"><div class="br-note">Appraisal and tax rate unavailable from Travis CAD.</div></div>';
@@ -1604,15 +1634,15 @@ function detailHtml(h) {
       '<div class="detail-price-row">' +
         '<div><div><span class="detail-price">' + (isGuess(h) ? '~' + esc(moneyM(h.value.estimated)) + '<span class="est-tag">est.</span>' : esc(h.priceLabel || money(h.price))) + '</span>' + (h.ppsf ? '<span class="detail-ppsf">$' + Number(h.ppsf).toLocaleString() + '/sqft' + (h.ppsfEstimated ? ' est.' : '') + '</span>' : '') + '</div>' +
         (isGuess(h) ? '<div class="upon-note">Asking price upon request. The price shown is the comps-based estimate.</div>' : '') +
-        (h.dom != null ? '<div class="detail-dom">' + ICONS.dom + esc(h.dom) + ' days on market</div>' : '') + '</div>' +
+        (h.dom != null ? '<div class="detail-dom"' + a11y(h.dom + ' days on market') + '>' + ICONS.dom + esc(h.dom) + 'd</div>' : '') + '</div>' +
         (tags.length ? '<div class="detail-tags">' + tags.join('') + '</div>' : '') +
       '</div>' +
-      '<div class="stats">' + stats.map(([ic, val, lbl]) => '<div class="stat">' + ic + '<div><div class="stat-v">' + esc(val) + '</div><div class="stat-l">' + esc(lbl) + '</div></div></div>').join('') + '</div>' +
-      valueSectionHtml(h) +
+      '<div class="stats">' + stats.map(([ic, val, lbl, full]) => '<div class="stat"' + a11y(full || (lbl + ': ' + val)) + '>' + ic + '<span class="stat-v">' + esc(val) + '</span></div>').join('') + '</div>' +
+      (h.desc ? '<h3>About this home</h3><p class="description">' + esc(h.desc) + '</p>' : '') +
       ratingSection +
       taxSection +
       mapSection +
-      (h.desc ? '<h3>About this home</h3><p class="description">' + esc(h.desc) + '</p>' : '') +
+      valueSectionHtml(h) +
       (links ? '<div class="source-links">' + links + '</div>' : '') +
     '</div>';
 }
