@@ -17,6 +17,7 @@ import html
 import json
 import os
 import shutil
+import sys
 from datetime import date
 
 from PIL import Image, ImageDraw, ImageOps
@@ -176,8 +177,31 @@ def collect_source_photos(photos_dir, hid):
     return []
 
 
-def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_repo_mb, quality):
+def load_values(values_path, snapshot):
+    """Load comps valuations; estimate any home that does not have one yet."""
+    sys.path.insert(0, "/workspace")
+    try:
+        import value_homes
+    except Exception:
+        value_homes = None
+    doc = json.load(open(values_path)) if values_path and os.path.exists(values_path) else {"homes": {}}
     snap = json.load(open(snapshot))
+    missing = [h["id"] for h in snap["homes"] if h["id"] not in doc.get("homes", {})]
+    if missing and value_homes is not None and values_path == "/workspace/home_values.json":
+        argv = sys.argv
+        sys.argv = ["value_homes.py", "--snapshot", snapshot]
+        try:
+            value_homes.main()
+        finally:
+            sys.argv = argv
+        doc = json.load(open(values_path))
+    return doc
+
+
+def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_repo_mb, quality, values_path="/workspace/home_values.json"):
+    snap = json.load(open(snapshot))
+    values_doc = load_values(values_path, snapshot)
+    values_map = values_doc.get("homes", {})
     ratings_doc = json.load(open(ratings_path)) if ratings_path and os.path.exists(ratings_path) else {"criteria": [], "homes": {}}
     ratings_map = ratings_doc.get("homes", {})
     tax_map = json.load(open(tax_path)) if tax_path and os.path.exists(tax_path) else {}
@@ -339,8 +363,41 @@ def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_re
         else:
             rec["tax"] = None
 
+        # Comps-based valuation. Difference is computed from the CURRENT asking price,
+        # so a price cut updates the badge on the next build.
+        val = values_map.get(hid)
+        rec["value"] = None
+        rec["priceGuess"] = False
+        if val and val.get("estimatedValue"):
+            est = int(val["estimatedValue"])
+            v = {
+                "estimated": est,
+                "confidence": val.get("confidence") or "low",
+                "rationale": val.get("rationale") or "",
+                "comps": val.get("comps") or [],
+                "auto": bool(val.get("auto")),
+            }
+            if isinstance(price, (int, float)) and price > 0:
+                v["diff"] = int(round(price - est))
+                v["pct"] = round((price - est) / est * 100, 1)
+            else:
+                v["diff"] = None
+                v["pct"] = None
+                rec["priceGuess"] = True
+                if rec.get("sqft"):
+                    rec["ppsf"] = round(est / rec["sqft"])
+                    rec["ppsfEstimated"] = True
+            rec["value"] = v
+        rec["sortPrice"] = price if isinstance(price, (int, float)) and price > 0 else (rec["value"]["estimated"] if rec["value"] else None)
+
         rec.pop("mls", None)
         homes.append(rec)
+
+    sys.path.insert(0, HERE)
+    import minimaps
+    mini = minimaps.build_minimaps(homes, out)
+    for rec in homes:
+        rec["miniMap"] = mini.get(rec["id"])
 
     generate_icons(out)
     write_manifest_and_sw(out)
@@ -352,6 +409,7 @@ def build(snapshot, photos_dir, out, ratings_path, tax_path, photo_repos, max_re
         "criteria": ratings_doc.get("criteria") or [],
         "homes": homes,
         "schools": snap["schools"],
+        "valueMethod": values_doc.get("method") or {},
     }
     with open(os.path.join(out, "data.json"), "w") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
@@ -529,6 +587,39 @@ TEMPLATE = r"""<!DOCTYPE html>
   .ppsf { font-size:13px; color:var(--muted); font-weight:500; }
   .dom-inline { display:inline-flex; align-items:center; gap:3px; font-size:12px; color:var(--muted); margin-left:auto; }
   .dom-inline svg { width:13px; height:13px; }
+
+  .card-body { display:flex; align-items:flex-start; gap:12px; }
+  .card-main { flex:1; min-width:0; }
+  .card-map { flex:none; display:block; width:76px; height:76px; border-radius:12px; overflow:hidden; border:1px solid var(--line); background:#e9ece8; margin-top:1px; }
+  .card-map img { width:100%; height:100%; object-fit:cover; display:block; pointer-events:none; }
+  @media (min-width:821px) { .card-map { width:84px; height:84px; } }
+  .map-attrib { margin:22px 2px 0; color:var(--muted); font-size:11px; }
+  .map-attrib a { color:inherit; }
+
+  .val-badge { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:700; white-space:nowrap; font-variant-numeric:tabular-nums; line-height:1.45; }
+  .val-badge.over { background:#fdecea; color:#a1261b; }
+  .val-badge.under { background:#e6f4ec; color:#17693a; }
+  .val-badge.even { background:#f1f1f1; color:#444; }
+  .est-price { color:var(--ink); }
+  .est-tag { font-size:12px; font-weight:600; color:var(--muted); margin-left:4px; }
+  .upon-note { font-size:12px; color:var(--muted); margin-top:2px; }
+  .pin.est { border-style:dashed; }
+
+  .value-card { border:1px solid var(--line); border-radius:16px; padding:16px; margin-top:4px; }
+  .value-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+  .value-k { font-size:12px; color:var(--muted); }
+  .value-v { font-size:18px; font-weight:700; margin-top:2px; }
+  .value-v.over { color:#a1261b; }
+  .value-v.under { color:#17693a; }
+  .value-why { margin:12px 0 0; font-size:14px; line-height:1.5; }
+  .value-conf { display:inline-block; margin-top:10px; font-size:12px; font-weight:600; padding:2px 8px; border-radius:999px; background:#f1f1f1; color:#444; }
+  .comps { margin-top:12px; border-top:1px solid var(--line); }
+  .comp { padding:10px 0; border-bottom:1px solid var(--line); font-size:13px; }
+  .comp-top { display:flex; justify-content:space-between; gap:10px; font-weight:600; }
+  .comp-top a { color:var(--ink); }
+  .comp-sub { color:var(--muted); margin-top:2px; }
+  .value-note { margin-top:12px; font-size:12px; color:var(--muted); line-height:1.45; }
+  .value-note button { border:0; background:none; padding:0; color:var(--ink); font:inherit; text-decoration:underline; cursor:pointer; }
 
   .empty { text-align:center; padding:56px 20px; border:1px dashed var(--border); border-radius:18px; }
   .empty h2 { margin:0 0 8px; font-size:20px; }
@@ -759,6 +850,7 @@ TEMPLATE = r"""<!DOCTYPE html>
         <option value="ppsf-asc">$/sqft, low to high</option>
         <option value="ppsf-desc">$/sqft, high to low</option>
         <option value="dom">Newest on market</option>
+        <option value="under">Most under valued first</option>
       </select>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
     </label>
@@ -774,6 +866,7 @@ TEMPLATE = r"""<!DOCTYPE html>
       </div>
       <div class="results-actions">
         <button class="info-btn" id="restoreAllBtn" type="button" hidden>Restore all</button>
+        <button class="info-btn" id="valueInfoBtn" type="button" aria-label="How value estimates work">Value info</button>
         <button class="info-btn" id="ratingInfoBtn" type="button" aria-label="How rating works">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
           Rating info
@@ -781,6 +874,7 @@ TEMPLATE = r"""<!DOCTYPE html>
       </div>
     </div>
     <div class="grid" id="grid"></div>
+    <p class="map-attrib">Card maps &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors. Value badges compare asking price with a comps-based estimate, not an appraisal.</p>
     <div class="empty" id="empty" hidden><h2>No homes found</h2><p id="emptyMsg">Try another address or show homes from both sources.</p><button class="secondary" id="reset" type="button">Clear filters</button></div>
   </section>
   <aside class="map-panel" id="mapPanel" aria-label="Map of homes and schools">
@@ -817,6 +911,15 @@ TEMPLATE = r"""<!DOCTYPE html>
     </div>
     <p>Each home is scored out of 100 across 9 weighted criteria using listing facts, TCAD records, and a visual review of the photos. Unknown facts receive a modest partial score rather than zero.</p>
     <div class="weight-list" id="weightList"></div>
+  </div>
+</div>
+<div class="overlay" id="valueOverlay" hidden>
+  <div class="info-panel" role="dialog" aria-modal="true" aria-labelledby="valueTitle" tabindex="-1">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:6px">
+      <h2 id="valueTitle" style="margin:0">How the value estimate works</h2>
+      <button class="preview-close" style="position:static" id="closeValue" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div id="valueInfoText"></div>
   </div>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -931,10 +1034,39 @@ function metricsHtml(h, compact) {
   return '<div class="metrics">' + items.join('') + '</div>';
 }
 
+function moneyM(n) {
+  if (n == null) return '';
+  if (n >= 1e6) return '$' + (n / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'M';
+  return '$' + Math.round(n / 1000) + 'k';
+}
+function isGuess(h) { return !!(h.priceGuess && h.value && h.value.estimated); }
+function priceText(h) { return isGuess(h) ? '~' + moneyM(h.value.estimated) : (h.priceLabel || money(h.price)); }
+function pinText(h) { return isGuess(h) ? '~' + moneyM(h.value.estimated) : moneyShort(h.price); }
+function pctText(p) {
+  const a = Math.abs(p);
+  const n = a >= 10 ? Math.round(a) : Math.round(a * 10) / 10;
+  return (p > 0 ? '+' : '\u2212') + n + '%';
+}
+function valueBadge(h) {
+  const v = h.value;
+  if (!v || v.pct == null || isGuess(h)) return '';
+  const kind = v.pct >= 1 ? 'over' : v.pct <= -1 ? 'under' : 'even';
+  const word = kind === 'over' ? 'over' : kind === 'under' ? 'under' : 'at est.';
+  const label = kind === 'even' ? 'Asking price is about equal to the estimated value of ' + money(v.estimated)
+    : 'Asking price is ' + Math.abs(v.pct) + '% ' + (kind === 'over' ? 'above' : 'below') + ' the estimated value of ' + money(v.estimated);
+  const txt = kind === 'even' ? 'At est.' : pctText(v.pct) + ' ' + word;
+  return '<span class="val-badge ' + kind + '" title="' + esc(label) + '" aria-label="' + esc(label) + '">' + txt + '</span>';
+}
+
 function priceRowHtml(h) {
-  const ppsf = h.ppsf ? '<span class="ppsf">$' + Number(h.ppsf).toLocaleString() + '/sqft</span>' : '';
+  const ppsf = h.ppsf ? '<span class="ppsf">$' + Number(h.ppsf).toLocaleString() + '/sqft' + (h.ppsfEstimated ? ' est.' : '') + '</span>' : '';
   const dom = h.dom != null ? '<span class="dom-inline" title="' + h.dom + ' days on market" aria-label="' + h.dom + ' days on market">' + ICONS.dom + esc(h.dom) + 'd</span>' : '';
-  return '<div class="price-row"><span class="price">' + esc(h.priceLabel || money(h.price)) + '</span>' + ppsf + dom + '</div>';
+  const price = isGuess(h)
+    ? '<span class="price est-price" title="Estimated value; asking price is upon request">~' + esc(moneyM(h.value.estimated)) + '<span class="est-tag">est.</span></span>'
+    : '<span class="price">' + esc(h.priceLabel || money(h.price)) + '</span>';
+  const badge = valueBadge(h);
+  const upon = isGuess(h) ? '<div class="upon-note">Asking price upon request</div>' : '';
+  return '<div class="price-row">' + price + ppsf + badge + dom + '</div>' + upon;
 }
 
 function visible() {
@@ -948,9 +1080,14 @@ function visible() {
     return true;
   });
   rows.sort((a, b) => {
-    if (state.sort === 'rating') return (b.rating ?? -1) - (a.rating ?? -1) || (a.price ?? 9e9) - (b.price ?? 9e9);
-    if (state.sort === 'price-asc') return (a.price ?? 9e9) - (b.price ?? 9e9);
-    if (state.sort === 'price-desc') return (b.price ?? -1) - (a.price ?? -1);
+    if (state.sort === 'rating') return (b.rating ?? -1) - (a.rating ?? -1) || (a.sortPrice ?? 9e9) - (b.sortPrice ?? 9e9);
+    if (state.sort === 'price-asc') return (a.sortPrice ?? 9e9) - (b.sortPrice ?? 9e9);
+    if (state.sort === 'price-desc') return (b.sortPrice ?? -1) - (a.sortPrice ?? -1);
+    if (state.sort === 'under') {
+      const ua = a.value && a.value.pct != null ? a.value.pct : 9e9;
+      const ub = b.value && b.value.pct != null ? b.value.pct : 9e9;
+      return ua - ub;
+    }
     if (state.sort === 'ppsf-asc') return (a.ppsf ?? 9e9) - (b.ppsf ?? 9e9);
     if (state.sort === 'ppsf-desc') return (b.ppsf ?? -1) - (a.ppsf ?? -1);
     if (state.sort === 'dom') return (a.dom ?? 9e9) - (b.dom ?? 9e9);
@@ -997,9 +1134,12 @@ function cardHtml(h, i) {
       actionBtn + navBtns + srcTags +
     '</div>' +
     '<div class="card-body">' +
-      '<span class="addr">' + esc(h.address) + '</span>' +
-      metricsHtml(h, false) +
-      priceRowHtml(h) +
+      '<div class="card-main">' +
+        '<span class="addr">' + esc(h.address) + '</span>' +
+        metricsHtml(h, false) +
+        priceRowHtml(h) +
+      '</div>' +
+      (h.miniMap ? '<span class="card-map" aria-hidden="true"><img src="' + esc(h.miniMap) + '" alt="" loading="lazy" decoding="async" draggable="false"></span>' : '') +
     '</div>' +
   '</article>';
 }
@@ -1205,8 +1345,8 @@ function drawHomes(rows) {
   rows.forEach(h => {
     if (!hasCoords(h)) return;
     const m = L.marker([h.lat, h.lng], {
-      icon: markerIcon('<span class="pin">' + esc(moneyShort(h.price)) + '</span>', 'home-marker'),
-      title: h.address + ', ' + (h.priceLabel || moneyShort(h.price)),
+      icon: markerIcon('<span class="pin' + (isGuess(h) ? ' est' : '') + '">' + esc(pinText(h)) + (isGuess(h) ? ' est.' : '') + '</span>', 'home-marker'),
+      title: h.address + ', ' + (isGuess(h) ? pinText(h) + ' est. (upon request)' : (h.priceLabel || moneyShort(h.price))),
       keyboard: true
     }).addTo(homeLayer);
     m.on('click', () => showHomePreview(h.id));
@@ -1283,7 +1423,7 @@ function initDetailMap(h) {
   }).setView([h.lat, h.lng], 13);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap', maxZoom: 19 }).addTo(detailMap);
   L.marker([h.lat, h.lng], {
-    icon: markerIcon('<span class="pin active">' + esc(moneyShort(h.price)) + '</span>', 'home-marker'),
+    icon: markerIcon('<span class="pin active' + (isGuess(h) ? ' est' : '') + '">' + esc(pinText(h)) + (isGuess(h) ? ' est.' : '') + '</span>', 'home-marker'),
     zIndexOffset: 2000
   }).addTo(detailMap);
   const dSchoolLayer = L.layerGroup().addTo(detailMap);
@@ -1313,6 +1453,50 @@ function initDetailMap(h) {
     });
   }
   setTimeout(() => { if (detailMap) detailMap.invalidateSize({ pan: false }); }, 80);
+}
+
+function fmtMonth(iso) {
+  if (!iso) return '';
+  const m = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const p = String(iso).split('-');
+  return p.length >= 2 ? m[Number(p[1]) - 1] + ' ' + p[0] : iso;
+}
+function valueSectionHtml(h) {
+  const v = h.value;
+  if (!v) return '';
+  const guess = isGuess(h);
+  let diffHtml;
+  if (guess) {
+    diffHtml = '<div><div class="value-k">Asking price</div><div class="value-v">Upon request</div></div>';
+  } else if (v.pct != null) {
+    const kind = v.pct >= 1 ? 'over' : v.pct <= -1 ? 'under' : '';
+    const sign = v.diff > 0 ? '+' : v.diff < 0 ? '\u2212' : '';
+    const word = kind === 'over' ? ' over' : kind === 'under' ? ' under' : '';
+    diffHtml = '<div><div class="value-k">Asking vs. estimate</div><div class="value-v ' + kind + '">' + sign + money(Math.abs(v.diff)) + ' (' + (kind ? pctText(v.pct) : '0%') + word + ')</div></div>';
+  } else {
+    diffHtml = '';
+  }
+  const comps = (v.comps || []).map(c => {
+    const name = c.url ? '<a href="' + esc(c.url) + '" target="_blank" rel="noopener noreferrer">' + esc(c.address) + '</a>' : esc(c.address);
+    const bits = [];
+    if (c.soldDate) bits.push('Sold ' + fmtMonth(c.soldDate));
+    if (c.lastListPrice) bits.push('last list ' + money(c.lastListPrice));
+    if (c.estSalePrice) bits.push('est. sale ' + money(c.estSalePrice));
+    if (c.sqft) bits.push(Number(c.sqft).toLocaleString() + ' sqft');
+    if (c.acres) bits.push(c.acres + ' ac');
+    return '<div class="comp"><div class="comp-top"><span>' + name + '</span></div><div class="comp-sub">' + esc(bits.join(' · ')) + '</div>' + (c.note ? '<div class="comp-sub">' + esc(c.note) + '</div>' : '') + '</div>';
+  }).join('');
+  return '<h3><span>Value estimate</span>' + (guess ? '' : valueBadge(h)) + '</h3>' +
+    '<div class="value-card">' +
+      '<div class="value-grid">' +
+        '<div><div class="value-k">Estimated value</div><div class="value-v">' + money(v.estimated) + '</div></div>' +
+        diffHtml +
+      '</div>' +
+      '<p class="value-why">' + esc(v.rationale) + '</p>' +
+      '<span class="value-conf">Confidence: ' + esc(v.confidence === 'medium' ? 'Medium' : 'Low') + '</span>' +
+      (comps ? '<div class="comps"><div class="value-k" style="margin-top:10px">Closed sales used (Texas does not disclose sale prices; est. sale = last list price − 6.4%)</div>' + comps + '</div>' : '') +
+      '<div class="value-note">Comps-based estimate, not an appraisal. <button type="button" data-value-info>How it\'s estimated</button></div>' +
+    '</div>';
 }
 
 function detailHtml(h) {
@@ -1418,11 +1602,13 @@ function detailHtml(h) {
       '<h2 id="detailTitle">' + esc(h.address) + '</h2>' +
       '<div class="detail-sub">' + esc([h.city, h.zip].filter(Boolean).join(', TX ')) + '</div>' +
       '<div class="detail-price-row">' +
-        '<div><div><span class="detail-price">' + esc(h.priceLabel || money(h.price)) + '</span>' + (h.ppsf ? '<span class="detail-ppsf">$' + Number(h.ppsf).toLocaleString() + '/sqft</span>' : '') + '</div>' +
+        '<div><div><span class="detail-price">' + (isGuess(h) ? '~' + esc(moneyM(h.value.estimated)) + '<span class="est-tag">est.</span>' : esc(h.priceLabel || money(h.price))) + '</span>' + (h.ppsf ? '<span class="detail-ppsf">$' + Number(h.ppsf).toLocaleString() + '/sqft' + (h.ppsfEstimated ? ' est.' : '') + '</span>' : '') + '</div>' +
+        (isGuess(h) ? '<div class="upon-note">Asking price upon request. The price shown is the comps-based estimate.</div>' : '') +
         (h.dom != null ? '<div class="detail-dom">' + ICONS.dom + esc(h.dom) + ' days on market</div>' : '') + '</div>' +
         (tags.length ? '<div class="detail-tags">' + tags.join('') + '</div>' : '') +
       '</div>' +
       '<div class="stats">' + stats.map(([ic, val, lbl]) => '<div class="stat">' + ic + '<div><div class="stat-v">' + esc(val) + '</div><div class="stat-l">' + esc(lbl) + '</div></div></div>').join('') + '</div>' +
+      valueSectionHtml(h) +
       ratingSection +
       taxSection +
       mapSection +
@@ -1509,7 +1695,7 @@ function toggleView() {
 function syncView() {
   const mapVisible = mobile.matches && state.mapOpen;
   document.body.classList.toggle('map-open', mapVisible);
-  document.body.classList.toggle('locked', state.detailOpen || mapVisible || !$('infoOverlay').hidden);
+  document.body.classList.toggle('locked', state.detailOpen || mapVisible || !$('infoOverlay').hidden || !$('valueOverlay').hidden);
   $('viewToggle').innerHTML = mapVisible ? ICONS.list + 'Show list' : ICONS.map + 'Show map';
   $('viewToggle').setAttribute('aria-pressed', String(mapVisible));
 }
@@ -1648,6 +1834,19 @@ $('weightList').innerHTML = (DATA.criteria || []).map(c =>
   '<div class="weight-row"><span>' + esc(c.label) + '</span><strong>' + c.max + ' pts</strong></div>'
 ).join('') + '<div class="weight-row" style="background:#222;color:#fff;border-color:#222"><span>Total</span><strong>100 pts</strong></div>';
 $('ratingInfoBtn').addEventListener('click', () => { $('infoOverlay').hidden = false; syncView(); $('closeInfo').focus(); });
+
+// Value estimate explanation
+(function () {
+  const m = DATA.valueMethod || {};
+  const src = (m.sources || []).map(s => '<li><a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.label) + '</a></li>').join('');
+  $('valueInfoText').innerHTML = [m.summary, m.salePriceNote, m.tcadNote, m.badgeNote, 'Homes priced upon request show the estimated value as a guessed price, marked "est.".', m.disclaimer]
+    .filter(Boolean).map(t => '<p>' + esc(t) + '</p>').join('') + (src ? '<p><strong>Sources</strong></p><ul>' + src + '</ul>' : '');
+})();
+function openValueInfo() { $('valueOverlay').hidden = false; syncView(); $('closeValue').focus(); }
+$('valueInfoBtn').addEventListener('click', openValueInfo);
+$('closeValue').addEventListener('click', () => { $('valueOverlay').hidden = true; syncView(); });
+$('valueOverlay').addEventListener('click', e => { if (e.target === $('valueOverlay')) { $('valueOverlay').hidden = true; syncView(); } });
+$('detail').addEventListener('click', e => { if (e.target.closest('[data-value-info]')) openValueInfo(); });
 $('closeInfo').addEventListener('click', () => { $('infoOverlay').hidden = true; syncView(); });
 $('infoOverlay').addEventListener('click', e => { if (e.target === $('infoOverlay')) { $('infoOverlay').hidden = true; syncView(); } });
 
@@ -1657,7 +1856,8 @@ $('overlay').addEventListener('click', e => { if (e.target === $('overlay')) req
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
-    if (!$('infoOverlay').hidden) { $('infoOverlay').hidden = true; syncView(); }
+    if (!$('valueOverlay').hidden) { $('valueOverlay').hidden = true; syncView(); }
+    else if (!$('infoOverlay').hidden) { $('infoOverlay').hidden = true; syncView(); }
     else if (state.detailOpen) requestCloseDetail();
     else if (!$('preview').hidden) clearPreview();
     else if (mobile.matches && state.mapOpen) toggleView();
@@ -1700,11 +1900,12 @@ def main():
     ap.add_argument("--out", default=HERE)
     ap.add_argument("--ratings", default="/workspace/home_ratings.json")
     ap.add_argument("--tax", default="/workspace/tax_data.json")
+    ap.add_argument("--values", default="/workspace/home_values.json")
     ap.add_argument("--photo-repo", action="append", default=[], help="Overflow photo repo DIR=BASE_URL")
     ap.add_argument("--max-repo-mb", type=float, default=800.0)
     ap.add_argument("--quality", type=int, default=80)
     args = ap.parse_args()
-    build(args.snapshot, args.photos, args.out, args.ratings, args.tax, args.photo_repo, args.max_repo_mb, args.quality)
+    build(args.snapshot, args.photos, args.out, args.ratings, args.tax, args.photo_repo, args.max_repo_mb, args.quality, args.values)
 
 
 if __name__ == "__main__":
