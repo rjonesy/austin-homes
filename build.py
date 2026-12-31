@@ -1962,24 +1962,36 @@ function moneyM(n) {
 function isGuess(h) { return !!(h.priceGuess && h.value && h.value.estimated); }
 function priceText(h) { return isGuess(h) ? '~' + moneyM(h.value.estimated) : listingPrice(h); }
 function pinText(h) { return isGuess(h) ? '~' + moneyM(h.value.estimated) : moneyShort(h.price); }
-function pctText(p) {
-  const a = Math.abs(p);
-  const n = a >= 10 ? Math.round(a) : Math.round(a * 10) / 10;
-  return (p > 0 ? '↑' : '↓') + n + '%';
+function valueDifference(h) {
+  const v = h.value;
+  if (!v) return 0;
+  const price = isGuess(h) ? h.value.estimated : (h.price != null ? Number(h.price) : null);
+  if (price != null && Number.isFinite(price) && v.estimated != null) return price - Number(v.estimated);
+  return Number(v.diff || 0);
 }
-function signedPct(p) {
-  return Math.abs(p) < 0.05 ? '0%' : pctText(p);
+function supportedValueKind(h) {
+  const v = h.value;
+  if (!v || isGuess(h) || !v.estimated) return 'even';
+  const ratio = valueDifference(h) / Number(v.estimated);
+  if (ratio > 0.02 + 1e-12) return 'over';
+  if (ratio < -0.02 - 1e-12) return 'under';
+  return 'even';
 }
-function valueDifferenceLabel(v) {
-  const kind = v.pct >= 1 ? 'over' : v.pct <= -1 ? 'under' : 'even';
-  if (kind === 'even') return 'Asking price is about equal to the estimated value of ' + money(v.estimated);
-  return 'Asking price is ' + Math.abs(v.pct) + '% ' + (kind === 'over' ? 'over' : 'under') + ' the estimated value of ' + money(v.estimated);
+function differenceText(h) {
+  return moneyShort(h.value.estimated);
+}
+
+function valueDifferenceLabel(h) {
+  const d = valueDifference(h);
+  const v = h.value;
+  if (d === 0) return 'Asking price is equal to the estimated value of ' + money(v.estimated);
+  return 'Asking price is ' + money(Math.abs(d)) + ' ' + (d > 0 ? 'over' : 'under') + ' the estimated value of ' + money(v.estimated);
 }
 function valueBadge(h) {
   const v = h.value;
   if (!v || v.pct == null || isGuess(h)) return '';
-  const kind = v.pct >= 1 ? 'over' : v.pct <= -1 ? 'under' : 'even';
-  return '<span class="val-badge ' + kind + '" role="img"' + labels(valueDifferenceLabel(v)) + '>' + signedPct(v.pct) + '</span>';
+  const kind = supportedValueKind(h);
+  return '<span class="val-badge ' + kind + '" role="img"' + labels(valueDifferenceLabel(h)) + '>' + esc(differenceText(h)) + '</span>';
 }
 
 function priceRowHtml(h, feed) {
@@ -2465,9 +2477,9 @@ function valueSectionHtml(h) {
   if (guess) {
     diffHtml = '<div>' + iconValue('value-v', 'asking', 'Asking price: upon request', '?') + '</div>';
   } else if (v.pct != null) {
-    const kind = v.pct >= 1 ? 'over' : v.pct <= -1 ? 'under' : '';
-    const label = valueDifferenceLabel(v) + ' (' + money(Math.abs(v.diff)) + ')';
-    diffHtml = '<div class="value-v detail-diff ' + kind + '" role="img"' + labels(label) + '>' + ICONS.comparison + '<span>' + signedPct(v.pct) + '</span></div>';
+    const kind = supportedValueKind(h);
+    const label = valueDifferenceLabel(h);
+    diffHtml = '<div class="value-v detail-diff ' + kind + '" role="img"' + labels(label) + '>' + ICONS.comparison + '<span>' + esc(differenceText(h)) + '</span></div>';
   } else {
     diffHtml = '';
   }
@@ -2569,13 +2581,18 @@ function detailHtml(h) {
   if (hasCoords(h)) {
     const dists = DATA.schools.map(s => {
       const route = (h.schoolDrives || {})[String(s.id || s.name)];
-      if (route && Number.isFinite(route.miles)) return { s, mi: route.miles, minutes: route.minutes, driving: route.driving === true };
-      return { s, mi: haversineMi(h.lat, h.lng, s.lat, s.lng), minutes: null, driving: false };
-    }).sort((a, b) => a.mi - b.mi);
+      if (route && route.driving === true && Number.isFinite(route.minutes)) return { s, minutes: route.minutes, driving: true };
+      const miles = route && Number.isFinite(route.miles) ? route.miles : haversineMi(h.lat, h.lng, s.lat, s.lng);
+      // Approximate fallback: 1.3 road factor at 30 mph.
+      return { s, minutes: miles * 1.3 / 30 * 60, driving: false };
+    }).sort((a, b) => a.minutes - b.minutes);
     mapSection = sectionHead('map', 'Location & schools', '<label class="dmap-toggle" title="Show schools"><input type="checkbox" id="detailSchoolsToggle" aria-label="Show schools" title="Show schools" checked>' + ICONS.cap + '</label>') +
       '<div class="dmap-wrap"><div class="dmap" id="detailMap"></div><button class="dmap-cover" id="dmapCover" type="button"' + labels('Tap map to interact') + '><span>' + ICONS.move + '</span></button></div>' +
-      '<div class="school-dists">' + dists.map(d =>
-        '<div class="sdist ' + schoolClass(d.s.group) + '"><span class="sdist-name"><i class="dot"></i>' + esc(d.s.name) + '</span><span class="sdist-mi' + (d.driving ? '' : ' approximate') + '"' + a11y(d.driving ? 'Driving distance to ' + d.s.name + ': ' + d.mi.toFixed(1) + ' miles' + (d.minutes != null ? ', ' + Math.max(1, Math.round(d.minutes)) + ' minutes' : '') : 'Approximate distance to ' + d.s.name + ': ' + d.mi.toFixed(1) + ' miles straight-line; driving route unavailable') + '>' + (d.driving ? ICONS.car + '<span>' + d.mi.toFixed(1) + ' mi</span>' + (d.minutes != null ? '<span class="sdist-time">' + ICONS.dom + Math.max(1, Math.round(d.minutes)) + '</span>' : '') : '<span>≈' + d.mi.toFixed(1) + ' mi</span>') + '</span></div>'
+      '<div class="school-dists">' + dists.map(d => {
+        const minutes = Math.max(1, Math.round(d.minutes));
+        const label = d.driving ? 'Driving time to ' + d.s.name + ': ' + minutes + ' minutes' : 'Approximate driving time to ' + d.s.name + ': ' + minutes + ' minutes; driving route unavailable';
+        return '<div class="sdist ' + schoolClass(d.s.group) + '"><span class="sdist-name"><i class="dot"></i>' + esc(d.s.name) + '</span><span class="sdist-mi' + (d.driving ? '' : ' approximate') + '"' + a11y(label) + '>' + ICONS.car + '<span>' + (d.driving ? '' : '≈') + minutes + ' min</span></span></div>';
+      }
       ).join('') + '</div>';
   }
 
@@ -2919,7 +2936,7 @@ $('detail').addEventListener('click', e => { if (e.target.closest('[data-rating-
   const m = DATA.valueMethod || {};
   const src = (m.sources || []).map(s => '<li><a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.label) + '</a></li>').join('');
   $('valueInfoText').innerHTML = [m.summary, m.salePriceNote, m.tcadNote, m.badgeNote, 'Homes priced upon request show the estimated value as a guessed price, marked with ~.', m.disclaimer]
-    .filter(Boolean).map(t => '<p>' + esc(t === m.badgeNote ? currencyText(t).replace(/\+ means/, '↑ means').replace(/[−-] means/, '↓ means') : currencyText(t)) + '</p>').join('') + (src ? '<p><strong>Sources</strong></p><ul>' + src + '</ul>' : '');
+    .filter(Boolean).map(t => '<p>' + esc(t === m.badgeNote ? 'The badge shows the estimated value. Red means the asking price is more than 2% above it, green means more than 2% below it, and neutral means within 2%.' : currencyText(t)) + '</p>').join('') + (src ? '<p><strong>Sources</strong></p><ul>' + src + '</ul>' : '');
 })();
 function openValueInfo() { $('valueOverlay').hidden = false; syncView(); $('closeValue').focus(); }
 $('closeValue').addEventListener('click', () => { $('valueOverlay').hidden = true; syncView(); });
@@ -3145,7 +3162,7 @@ function applyTuning() {
       const f=criterionFraction(h,k,voted);
       let note=b ? b.note : '';
       if (!b) {
-        if(k==='price') note=h.value && h.value.pct!=null && !isGuess(h) ? 'Asking price compared with estimated value: '+signedPct(h.value.pct) : 'No comparable asking price';
+        if(k==='price') note=h.value && h.value.pct!=null && !isGuess(h) ? 'Asking price compared with estimated value: '+differenceText(h) : 'No comparable asking price';
         if(k==='style') { const tags=styleTags(h); note=tags.length ? 'Listing description: '+tags.join(', ') : 'Limited style details in listing'; }
         if(k==='layout') note='Estimated from layout details in the listing, bedrooms, and bathrooms';
         if(k==='condition') note='Estimated from move-in readiness, construction year, and renovation year';
