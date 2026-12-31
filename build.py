@@ -2418,7 +2418,7 @@ function initDetailMap(h) {
   if (!el) return;
   detailMap = L.map(el, {
     zoomControl: true, scrollWheelZoom: false, dragging: false, touchZoom: false, doubleClickZoom: false, boxZoom: false
-  }).setView([h.lat, h.lng], 13);
+  }).setView([h.lat, h.lng], 12);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap', maxZoom: 19 }).addTo(detailMap);
   L.marker([h.lat, h.lng], {
     icon: markerIcon('<span class="pin active' + (isGuess(h) ? ' est' : '') + '"' + a11y(h.address + ', ' + (isGuess(h) ? 'Estimated value: ' + exactPrice(h) + ' (asking price upon request)' : 'Asking price: ' + exactPrice(h))) + '>' + esc(pinText(h)) + '' + '</span>', 'home-marker'),
