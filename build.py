@@ -1455,6 +1455,11 @@ TEMPLATE = r"""<!DOCTYPE html>
   #lotMinLabel { display:flex; align-items:center; color:#444; }
   #lotMinLabel svg { width:20px; height:20px; }
   #lotMin { flex:1; min-width:0; height:40px; padding:0 10px; border:1px solid var(--border); border-radius:8px; background:#fff; color:#222; font:inherit; font-size:16px; }
+  #map .pin.unseen { background:#e31c5f; color:#fff; border:2px solid #fff; font-weight:750; box-shadow:0 0 0 1px #e31c5f,0 2px 7px rgba(0,0,0,.25); }
+  #map .pin.unseen::after { content:""; position:absolute; top:-5px; right:-5px; width:10px; height:10px; box-sizing:border-box; border-radius:50%; background:#e31c5f; border:2px solid #fff; box-shadow:0 0 0 1px #e31c5f; pointer-events:none; }
+  #map .pin.seen { background:#eeece9; color:#666; border-color:#c9c7c3; box-shadow:0 1px 3px rgba(0,0,0,.12); }
+  #map .pin.active { background:#222; color:#fff; border:2px solid #fff; transform:translate(-50%,-50%) scale(1.18); box-shadow:0 0 0 2px #222,0 3px 10px rgba(0,0,0,.3); }
+  #map .pin.est { border-style:dashed; }
 </style>
 </head>
 <body>
@@ -1819,6 +1824,7 @@ function markViewed(h) {
   state.viewed.add(homeKey(h));
   saveViewed();
   removeNewBadges(h);
+  syncHighlight();
 }
 function ppsfHtml(h) {
   if (!h.ppsf) return '';
@@ -1829,6 +1835,7 @@ window.addEventListener('storage', e => {
   if (e.key !== VIEWED_STORAGE_KEY) return;
   state.viewed = loadViewed();
   DATA.homes.forEach(h => { if (!isNew(h)) removeNewBadges(h); });
+  syncHighlight();
 });
 function hiddenCount() { return DATA.homes.filter(isHidden).length; }
 
@@ -2145,6 +2152,11 @@ function attachSwipe(photoEl, getHome, onSwitch) {
       return;
     }
     if (g.max <= 20) {
+      if (!$('feedback').hidden) {
+        consume();
+        closeFeedback();
+        return;
+      }
       const dir = direction(g.x);
       const multi = h.photos && h.photos.length > 1;
       if (multi && dir) {
@@ -2264,6 +2276,7 @@ $('toastUndo').addEventListener('click', () => {
     }
     undoRestoreNew = false;
     restoreHome(h.id);
+    syncHighlight();
   }
 });
 $('restoreAllBtn').addEventListener('click', () => {
@@ -2290,8 +2303,15 @@ function syncHighlight() {
   homeMarkers.forEach((m, id) => {
     const active = id === state.selected || id === state.hovered;
     const el = m.getElement();
-    if (el) el.querySelector('.pin').classList.toggle('active', active);
-    m.setZIndexOffset(active ? 2000 : 0);
+    const h = DATA.homes.find(x => x.id === id);
+    const seen = !!h && state.viewed.has(homeKey(h));
+    if (el) {
+      const pin = el.querySelector('.pin');
+      pin.classList.toggle('active', active);
+      pin.classList.toggle('seen', seen);
+      pin.classList.toggle('unseen', !seen);
+    }
+    m.setZIndexOffset(active ? 2000 : seen ? 0 : 600);
   });
   schoolMarkers.forEach(({marker, school}) => {
     const el = marker.getElement();
@@ -2632,6 +2652,9 @@ function openDetail(id) {
 }
 function closeDetail() {
   if (!state.detailOpen) return;
+  if (typeof feedbackId !== 'undefined' && feedbackId != null && feedbackId === state.detailId && !$('feedback').hidden) {
+    closeFeedback();
+  }
   if (state.newOnly) setTimeout(() => { if (state.newOnly) render(false); }, 0);
   destroyDetailMap();
   state.detailOpen = false;
@@ -3226,9 +3249,41 @@ function refreshTunedViews() {
 }
 
 let feedbackId=null;
+const DOWNVOTE_HIDES_KEY='austin_homes_downvote_hides_v1';
+let pendingDownvote=null;
+
+function savePendingDownvote() {
+  try { localStorage.setItem(DOWNVOTE_HIDES_KEY,JSON.stringify({migrated:true,pending:pendingDownvote})); } catch(e) {}
+}
+function isDownvoted(h) {
+  return !!(votes[homeKey(h)] && votes[homeKey(h)].vote===-1);
+}
+function finishDownvote() {
+  const id=pendingDownvote;
+  if(id==null) return;
+  pendingDownvote=null;
+  savePendingDownvote();
+  const h=DATA.homes.find(x=>x.id===id);
+  if(h && isDownvoted(h) && !isHidden(h)) hideHome(h.id);
+}
+function unhideRemovedDownvote(keys) {
+  let changed=false;
+  for(const k of keys) {
+    if(state.hidden.delete(k)) changed=true;
+  }
+  if(!changed) return;
+  saveHidden(state.hidden);
+  if(lastHiddenHome && keys.includes(homeKey(lastHiddenHome))) {
+    lastHiddenHome=null;
+    undoRestoreNew=false;
+    $('toast').hidden=true;
+  }
+  if(state.showHidden && hiddenCount()===0) state.showHidden=false;
+}
 function closeFeedback() {
   feedbackId=null;
   $('feedback').hidden=true;
+  finishDownvote();
 }
 function feedbackHome() { return DATA.homes.find(h=>h.id===feedbackId); }
 function showFeedback(h) {
@@ -3255,15 +3310,38 @@ document.addEventListener('click',e=>{
     if(!h)return;
     const k=homeKey(h);
     const direction=Number(btn.dataset.vote);
+    const wasDown=isDownvoted(h);
+    if(pendingDownvote!=null) {
+      if(pendingDownvote===h.id) {
+        pendingDownvote=null;
+        savePendingDownvote();
+      } else {
+        closeFeedback();
+      }
+    }
     if(votes[k] && votes[k].vote===direction) {
       delete votes[k];
       closeFeedback();
     } else {
       votes[k]={vote:direction,address:h.address,reasons:[],other:''};
     }
+    if(wasDown && !isDownvoted(h)) unhideRemovedDownvote([k]);
+    if(isDownvoted(h)) {
+      pendingDownvote=h.id;
+      savePendingDownvote();
+    }
     saveVotes();
     applyTuning();
     refreshTunedViews();
+    if(state.detailOpen && state.detailId===h.id) {
+      const hideBtn=$('detailHideBtn');
+      if(hideBtn) {
+        const label=isHidden(h)?'Restore home':'Hide home';
+        hideBtn.setAttribute('aria-label',label);
+        hideBtn.title=label;
+        hideBtn.innerHTML=isHidden(h)?ICONS.restore:ICONS.hide;
+      }
+    }
     if(votes[k])showFeedback(h);
     return;
   }
@@ -3334,6 +3412,10 @@ $('copyVotes').addEventListener('click',async()=>{
   setTimeout(()=>{b.innerHTML=ICONS.copy;b.title='Copy votes';b.setAttribute('aria-label','Copy votes');},2000);
 });
 $('resetVotes').addEventListener('click',()=>{
+  const down=DATA.homes.filter(isDownvoted).map(homeKey);
+  pendingDownvote=null;
+  savePendingDownvote();
+  unhideRemovedDownvote(down);
   votes={};
   saveVotes();
   closeFeedback();
@@ -3342,13 +3424,44 @@ $('resetVotes').addEventListener('click',()=>{
   refreshTunedViews();
 });
 window.addEventListener('storage',e=>{
+  if(e.key===HIDDEN_STORAGE_KEY) {
+    state.hidden=loadHidden();
+    if(state.showHidden && hiddenCount()===0) state.showHidden=false;
+    if(state.selected) {
+      const selected=DATA.homes.find(h=>h.id===state.selected);
+      if(selected && isHidden(selected)!==state.showHidden) clearPreview();
+    }
+    render(false);
+  }
   if(e.key===VOTES_STORAGE_KEY) {
     votes=loadVotes();
+    // Another tab stores its own hidden state; don't reapply or overwrite it here.
+    if(pendingDownvote!=null) {
+      const h=DATA.homes.find(x=>x.id===pendingDownvote);
+      if(!h || !isDownvoted(h)) pendingDownvote=null;
+    }
+    state.hidden=loadHidden();
     applyTuning();
     refreshTunedViews();
     closeFeedback();
   }
 });
+
+// Apply existing downvotes once, and finish a downvote interrupted by reloading.
+(function() {
+  let saved=null;
+  try { saved=JSON.parse(localStorage.getItem(DOWNVOTE_HIDES_KEY)||'null'); } catch(e) {}
+  let changed=false;
+  for(const h of DATA.homes) {
+    const initial=!saved || !saved.migrated;
+    if(isDownvoted(h) && (initial || (saved && saved.pending===h.id))) {
+      state.hidden.add(homeKey(h));
+      changed=true;
+    }
+  }
+  if(changed) saveHidden(state.hidden);
+  savePendingDownvote();
+})();
 
 // Initial render
 applyTuning();
