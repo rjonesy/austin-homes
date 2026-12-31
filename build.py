@@ -1433,6 +1433,9 @@ TEMPLATE = r"""<!DOCTYPE html>
   .price-row { align-items:center; flex-wrap:nowrap; gap:6px; margin-top:5px; }
   .price-row .price { white-space:nowrap; }
   .price-year { display:inline-flex; align-items:center; margin-left:auto; color:var(--muted); font-size:14px; white-space:nowrap; }
+  #grid .card-main > .price-row { justify-content:flex-start; flex-wrap:nowrap; gap:6px; white-space:nowrap; }
+  #grid .card-main > .price-row > *, #grid .price-year > * { flex:none; }
+  #grid .card-main .price-year { margin-left:0; gap:6px; font-size:14px; }
   .card-main > .metrics { margin-top:6px; }
   .preview-text .price-year { font-size:12px; }
 
@@ -1925,7 +1928,7 @@ function metricsHtml(h, compact) {
     if (h.year) add('year', h.year, 'Year built: ' + h.year);
     if (h.remodelYear) add('remodel', h.remodelYear, 'Remodeled: ' + h.remodelYear + (h.year ? ' (built ' + h.year + ')' : ''));
   }
-  if (!detail && h.dom != null) add('dom', h.dom, h.dom + ' days on market');
+  if (compact === true && h.dom != null) add('dom', h.dom, h.dom + ' days on market');
   if (detail) {
     if (h.garage != null) add('garage', h.garage, h.garage + '-car garage');
     if (h.pool) add('pool', '', 'Pool');
@@ -1979,8 +1982,9 @@ function valueBadge(h) {
   return '<span class="val-badge ' + kind + '" role="img"' + labels(valueDifferenceLabel(v)) + '>' + signedPct(v.pct) + '</span>';
 }
 
-function priceRowHtml(h) {
+function priceRowHtml(h, feed) {
   const years = yearItems(h);
+  if (feed && h.dom != null) years.push('<span class="metric" role="img"' + labels(h.dom + ' days on market') + '>' + ICONS.dom + esc(h.dom) + '</span>');
   const year = years.length ? '<span class="price-year">' + years.join('') + '</span>' : '';
   const price = isGuess(h)
     ? '<span class="price est-price" role="group"' + labels('Estimated value: ' + exactPrice(h) + '; asking price is upon request') + '>~' + esc(moneyM(h.value.estimated)) + '</span>'
@@ -2065,7 +2069,7 @@ function cardHtml(h, i) {
     '<div class="card-body">' +
       '<div class="card-main">' +
         '<span class="addr">' + esc(h.address) + '</span>' +
-        priceRowHtml(h) +
+        priceRowHtml(h, true) +
         metricsHtml(h, false) +
       '</div>' +
       (h.miniMap ? '<span class="card-map" aria-hidden="true"><img src="' + esc(h.miniMap) + '" alt="" loading="lazy" decoding="async" draggable="false"></span>' : '') +
