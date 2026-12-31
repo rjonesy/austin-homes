@@ -843,8 +843,8 @@ function moneyShort(n) {
   const sign = value < 0 ? '\u2212' : '';
   let out;
   if (a >= 1e6 || Math.round(a / 1000) >= 1000) {
-    const hundredths = Math.floor(a / 10000 + 0.5 + 1e-9);
-    out = '$' + String(hundredths / 100) + 'M';
+    const tenths = Math.floor(a / 100000 + 0.5 + 1e-9);
+    out = '$' + String(tenths / 10) + 'M';
   } else if (a >= 1000) {
     out = '$' + Math.round(a / 1000) + 'K';
   } else {
