@@ -1075,7 +1075,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 
   .card-body { display:flex; align-items:flex-start; gap:12px; }
   .card-main { flex:1; min-width:0; }
-  .card-map { flex:none; display:block; width:76px; height:76px; border-radius:12px; overflow:hidden; border:1px solid var(--line); background:#e9ece8; margin-top:1px; }
+  .card-map { cursor:pointer; flex:none; display:block; width:76px; height:76px; border-radius:12px; overflow:hidden; border:1px solid var(--line); background:#e9ece8; margin-top:1px; }
   .card-map img { width:100%; height:100%; object-fit:cover; display:block; pointer-events:none; }
   @media (min-width:821px) { .card-map { width:84px; height:84px; } }
   .map-attrib { margin:22px 2px 0; color:var(--muted); font-size:11px; }
@@ -2084,7 +2084,7 @@ function cardHtml(h, i) {
         priceRowHtml(h, true) +
         metricsHtml(h, false) +
       '</div>' +
-      (h.miniMap ? '<span class="card-map" aria-hidden="true"><img src="' + esc(h.miniMap) + '" alt="" loading="lazy" decoding="async" draggable="false"></span>' : '') +
+      (h.miniMap ? '<span class="card-map" tabindex="0" role="button" aria-label="Open map and schools" title="Open map and schools"><img src="' + esc(h.miniMap) + '" alt="" loading="lazy" decoding="async" draggable="false"></span>' : '') +
     '</div>' +
   '</article>';
 }
@@ -2631,7 +2631,15 @@ function detailHtml(h) {
 }
 
 let detailReturnFocus = null;
-function openDetail(id) {
+document.addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('#grid .card-map')) {
+    e.preventDefault();
+    e.stopPropagation();
+    const c = e.target.closest('.card');
+    if (c) launchDetail(c.dataset.id, true);
+  }
+});
+function openDetail(id, toMap) {
   const h = DATA.homes.find(x => x.id === id);
   if (!h) return;
   detailReturnFocus = document.activeElement;
@@ -2670,6 +2678,21 @@ function openDetail(id) {
   });
   initDetailMap(h);
   $('closeDetail').focus({ preventScroll: true });
+  if (toMap) jumpDetailToMap();
+}
+function jumpDetailToMap() {
+  const detail = $('detail');
+  const wrap = detail.querySelector('.dmap-wrap');
+  if (!wrap) return;
+  const heading = wrap.previousElementSibling;
+  const target = heading && heading.tagName === 'H3' ? heading : wrap;
+  const bar = detail.querySelector('.detail-bar');
+  const offset = (bar ? bar.getBoundingClientRect().height : 0) + 8;
+  detail.scrollTo({
+    top: detail.scrollTop + target.getBoundingClientRect().top - detail.getBoundingClientRect().top - detail.clientTop - offset,
+    behavior: 'instant'
+  });
+  if (detailMap) detailMap.invalidateSize({ pan: false });
 }
 function closeDetail() {
   if (!state.detailOpen) return;
@@ -2695,7 +2718,7 @@ function syncHistory(kind) {
     else if (kind === 'map') history.pushState({ homesView: 'map' }, '');
   } catch (e) {}
 }
-function launchDetail(id) { openDetail(id); syncHistory('detail'); }
+function launchDetail(id, toMap) { openDetail(id, toMap); syncHistory('detail'); }
 function setMapOpen(on) {
   state.mapOpen = on;
   syncView();
@@ -2796,7 +2819,7 @@ $('grid').addEventListener('click', e => {
   }
   if (Date.now() < state.suppressClickUntil) return;
   const c = e.target.closest('.card');
-  if (c) launchDetail(c.dataset.id);
+  if (c) launchDetail(c.dataset.id, !!e.target.closest('.card-map'));
 });
 $('grid').addEventListener('keydown', e => {
   const c = e.target.closest('.card');
@@ -2929,6 +2952,12 @@ $('weightList').innerHTML = (DATA.criteria || []).map(c =>
   '<div class="weight-row"><span>' + esc(c.label) + '</span><strong title="Points">' + c.max + '</strong></div>'
 ).join('') + '<div class="weight-row" style="background:#222;color:#fff;border-color:#222"><span>∑</span><strong title="Total points" aria-label="Total: 100 points">100</strong></div>';
 function openRatingInfo() { $('infoOverlay').hidden = false; syncView(); $('closeInfo').focus(); }
+$('detail').addEventListener('click', e => {
+  if (e.target.closest('.card-map, .detail-mini-map')) {
+    e.stopPropagation();
+    jumpDetailToMap();
+  }
+});
 $('detail').addEventListener('click', e => { if (e.target.closest('[data-rating-info]')) openRatingInfo(); });
 
 // Value estimate explanation
